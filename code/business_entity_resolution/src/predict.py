@@ -21,7 +21,8 @@ from config import N_THREADS, OUTPUT_DIR, WORK_DIR
 from evaluate import macro_f05
 from features import FEATURES, build_features, token_idf
 
-S1_SCORE_CHUNK = 80_000
+S1_SCORE_CHUNK = 40_000
+TEST_S1_BATCH = 150_000  # S1 per blocking batch (bounds memory on the largest country)
 MIN_STORE_PROB = 0.02  # keep the uncertain band (for the neural re-scorer); thresholds are far above
 
 
@@ -61,7 +62,9 @@ def score_test():
     """Block, featurize and score the full test set with bounded memory.
 
     One country at a time (records are only compared within a country, so this is
-    exact); candidates go to disk per country; only pairs with prob >= MIN_STORE_PROB
+    exact); the target key index is built once per country and S1 records are blocked
+    in batches of TEST_S1_BATCH (identical candidates, bounded memory); candidates go to
+    disk per batch; only pairs with prob >= MIN_STORE_PROB
     are kept. Filtering before exclusivity gives the same final matches for any
     threshold >= MIN_STORE_PROB: a pair below the threshold is never kept, and the best
     probability of a target that has a kept pair is itself above the threshold.
@@ -84,18 +87,24 @@ def score_test():
                 .filter(pl.col("country") == country)) if country in countries else None
         if tg_c is None or tg_c.height == 0:
             continue  # no S2/S3 records for this label: every S1 gets an empty list
-        cands = blocking.generate_candidates(s1_c, tg_c)
-        cands.select("s1_id", "match_id").write_parquet(cand_dir / f"{re.sub(r'[^A-Za-z0-9]+', '_', country)}.parquet")
-        ids = cands["s1_id"].unique()
-        for i in range(0, len(ids), S1_SCORE_CHUNK):
-            chunk_ids = ids.slice(i, S1_SCORE_CHUNK)
-            ch = cands.filter(pl.col("s1_id").is_in(chunk_ids.implode()))
-            f = build_features(ch, s1_c, tg_c, idf)
-            prob = model.predict(f.select(FEATURES).to_numpy(), num_threads=N_THREADS)
-            scored.append(f.select("s1_id", "match_id").with_columns(pl.Series("prob", prob))
-                          .filter(pl.col("prob") >= MIN_STORE_PROB))
-            print(f"  scored {min(i + S1_SCORE_CHUNK, len(ids)):,}/{len(ids):,} S1")
-        del cands, s1_c, tg_c
+        index = blocking.index_targets(tg_c)
+        tag = re.sub(r"[^A-Za-z0-9]+", "_", country)
+        for b in range(0, s1_c.height, TEST_S1_BATCH):
+            cands = blocking.candidates_for(s1_c.slice(b, TEST_S1_BATCH), index, verbose=False)
+            cands.select("s1_id", "match_id").write_parquet(cand_dir / f"{tag}_{b // TEST_S1_BATCH:03d}.parquet")
+            ids = cands["s1_id"].unique().sort()
+            for i in range(0, len(ids), S1_SCORE_CHUNK):
+                chunk_ids = ids.slice(i, S1_SCORE_CHUNK)
+                ch = cands.filter(pl.col("s1_id").is_in(chunk_ids.implode()))
+                f = build_features(ch, s1_c, tg_c, idf)
+                prob = model.predict(f.select(FEATURES).to_numpy(), num_threads=N_THREADS)
+                scored.append(f.select("s1_id", "match_id").with_columns(pl.Series("prob", prob))
+                              .filter(pl.col("prob") >= MIN_STORE_PROB))
+                del f, ch
+            print(f"  batch {min(b + TEST_S1_BATCH, s1_c.height):,}/{s1_c.height:,} S1: {cands.height:,} candidates")
+            del cands
+        del index
+        del s1_c, tg_c
     scored = pl.concat(scored)
     scored.write_parquet(WORK_DIR / "test_scored.parquet")
     return scored

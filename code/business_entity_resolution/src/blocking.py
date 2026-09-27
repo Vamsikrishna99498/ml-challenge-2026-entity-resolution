@@ -95,7 +95,7 @@ def _record_keys(df):
         df.select("rid", pl.col("addr_norm").str.split(" ").alias("t"))
         .explode("t")
         .filter((pl.col("t").str.len_chars() >= 3) & ~pl.col("t").str.contains(r"^\d+$"))
-        .unique(["rid", "t"])
+        .unique(["rid", "t"], maintain_order=True)  # fixed order: head(8) below must pick the same words
     )
     # number x word combos: up to 3 longest numbers x up to 8 address words
     nums = (
@@ -104,7 +104,7 @@ def _record_keys(df):
         .filter(pl.col("num").str.len_chars() > 0)
     )
     combo = (
-        atok.group_by("rid").head(8)
+        atok.group_by("rid", maintain_order=True).head(8)
         .join(nums, on="rid")
         .with_columns((pl.col("num") + "|" + pl.col("t")).alias("t"))
     )
@@ -121,9 +121,9 @@ def _record_keys(df):
         .filter(pl.col("t2").is_not_null())
         .select("rid", (pl.col("t") + " " + pl.col("t2")).alias("t"))
     )
-    xname = tok.filter(pl.col("t").str.len_chars() >= 3).unique(["rid", "t"], maintain_order=True).group_by("rid").head(X_NAME_TOKENS)
+    xname = tok.filter(pl.col("t").str.len_chars() >= 3).unique(["rid", "t"], maintain_order=True).group_by("rid", maintain_order=True).head(X_NAME_TOKENS)
     xcombo = (
-        xname.join(atok.group_by("rid").head(X_ADDR_WORDS).rename({"t": "w"}), on="rid")
+        xname.join(atok.group_by("rid", maintain_order=True).head(X_ADDR_WORDS).rename({"t": "w"}), on="rid")
         .select("rid", (pl.col("t") + "|" + pl.col("w")).alias("t"))
     )
     parts = [
@@ -147,8 +147,14 @@ def generate_candidates(s1, targets, verbose=True):
     Returns pairs (s1_id, match_id, name_score, addr_score, combo_score, blk_score,
     n_shared, blk_rank).
     """
+    return candidates_for(s1, index_targets(targets, verbose), verbose)
+
+
+def index_targets(targets, verbose=True):
+    """Build the target key index once; candidates_for() can then be called on any
+    number of S1 batches. Per-S1 results depend only on that S1 and this index, so
+    batching gives exactly the same candidates as one call on all S1."""
     t0 = time.time()
-    s1 = s1.with_row_index("rid")
     targets = targets.with_row_index("rid")
     tkeys = record_keys(targets)
     df_all = tkeys.group_by("key").len("df")
@@ -161,21 +167,30 @@ def generate_candidates(s1, targets, verbose=True):
     del df_all
     if verbose:
         print(f"  target keys kept: {tkeys.height:,} ({time.time() - t0:.0f}s)")
+    return {"ids": targets.select(pl.col("rid").alias("tid"), pl.col("entity_id").alias("match_id")),
+            "tkeys": tkeys, "df": df}
 
-    s1keys = record_keys(s1).join(df, on="key", how="inner")
+
+def candidates_for(s1, index, verbose=True):
+    t0 = time.time()
+    s1 = s1.with_row_index("rid")
+    tkeys, df = index["tkeys"], index["df"]
     out = []
     for start in range(0, s1.height, S1_CHUNK):
-        chunk = s1keys.filter(pl.col("rid").is_between(start, start + S1_CHUNK - 1))
+        # S1 keys per chunk (identical result, bounded memory for large test sets)
+        chunk = _record_keys(s1.slice(start, S1_CHUNK)).join(df, on="key", how="inner")
         pairs = (
             chunk.join(tkeys, on="key")
             .group_by("rid", "tid")
             .agg(
-                pl.col("idf").filter(pl.col("typ") < N_NAME_TYPES).sum().alias("name_score"),
-                pl.col("idf").filter((pl.col("typ") >= N_NAME_TYPES) & (pl.col("typ") < N_ADDR_END)).sum().alias("addr_score"),
-                pl.col("idf").filter(pl.col("typ") >= N_ADDR_END).sum().alias("combo_score"),
+                pl.col("idf").cast(pl.Float64).filter(pl.col("typ") < N_NAME_TYPES).sum().alias("name_score"),
+                pl.col("idf").cast(pl.Float64).filter((pl.col("typ") >= N_NAME_TYPES) & (pl.col("typ") < N_ADDR_END)).sum().alias("addr_score"),
+                pl.col("idf").cast(pl.Float64).filter(pl.col("typ") >= N_ADDR_END).sum().alias("combo_score"),
                 pl.len().alias("n_shared"),
             )
-            .with_columns((pl.col("name_score") + pl.col("addr_score") + pl.col("combo_score")).alias("blk_score"))
+            # round: float sums over a join of unfixed row order can differ in the last bits
+            .with_columns(pl.col("name_score", "addr_score", "combo_score").round(4))
+            .with_columns((pl.col("name_score") + pl.col("addr_score") + pl.col("combo_score")).round(4).alias("blk_score"))
         )
         # ties broken by target row id, so the kept set is identical on every run
         top = pl.concat([
@@ -193,7 +208,7 @@ def generate_candidates(s1, targets, verbose=True):
     )
     cands = (
         cands.join(s1.select("rid", pl.col("entity_id").alias("s1_id")), on="rid")
-        .join(targets.select(pl.col("rid").alias("tid"), pl.col("entity_id").alias("match_id")), on="tid")
+        .join(index["ids"], on="tid")
         .select("s1_id", "match_id", "name_score", "addr_score", "combo_score", "blk_score", "n_shared", "blk_rank")
     )
     if verbose:
