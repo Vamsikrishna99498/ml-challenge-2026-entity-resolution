@@ -83,15 +83,17 @@ def score_test():
 
 def write_outputs():
     cfg = json.loads((WORK_DIR / "decision.json").read_text())
-    scored = pl.read_parquet(WORK_DIR / "test_scored.parquet")
-    cands = pl.read_parquet(WORK_DIR / "test_candidates.parquet")
     s1_ids = io.load_source("test", 1)["entity_id"]
+    scored = pl.read_parquet(WORK_DIR / "test_scored.parquet")
     kept = decide(scored, cfg["threshold"], cfg["exclusive"])
+    del scored  # ~90M rows; free before the candidate file is written
     io.write_id_lists(kept, s1_ids, OUTPUT_DIR / "matching_results.tsv", "matched_entity_ids")
-    io.write_id_lists(cands, s1_ids, OUTPUT_DIR / "candidate_pairs.tsv", "candidate_entity_ids")
     n_empty = len(s1_ids) - kept["s1_id"].n_unique()
-    print(f"wrote outputs: {kept.height:,} matches, {n_empty:,} S1 with no match, "
-          f"{cands.height:,} candidate pairs")
+    print(f"wrote matching_results.tsv: {kept.height:,} matches, {n_empty:,} S1 with no match")
+    del kept
+    io.write_id_lists_bucketed(WORK_DIR / "test_candidates.parquet", s1_ids,
+                               OUTPUT_DIR / "candidate_pairs.tsv", "candidate_entity_ids")
+    print("wrote candidate_pairs.tsv")
 
 
 if __name__ == "__main__":

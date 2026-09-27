@@ -88,3 +88,32 @@ def write_id_lists(pairs, s1_ids, path, list_col):
     )
     out.write_csv(path, separator="\t", quote_style="never")
     return out
+
+
+def write_id_lists_bucketed(pairs_parquet, s1_ids, path, list_col, n_buckets=16):
+    """Memory-lean version of write_id_lists for very large pair sets (e.g. ~90M
+    candidate pairs): processes S1 ids in hash buckets, reading only each bucket's
+    rows lazily from ``pairs_parquet`` and appending them to one TSV."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ids = pl.DataFrame({"s1_id": s1_ids}).with_columns(
+        (pl.col("s1_id").hash(seed=3) % n_buckets).alias("bucket")
+    )
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(f"source1_entity_id\t{list_col}\n")
+        for b in range(n_buckets):
+            bucket_ids = ids.filter(pl.col("bucket") == b).select("s1_id")
+            grouped = (
+                pl.scan_parquet(pairs_parquet)
+                .select("s1_id", "match_id")
+                .filter((pl.col("s1_id").hash(seed=3) % n_buckets) == b)
+                .unique()
+                .group_by("s1_id")
+                .agg(pl.col("match_id").sort().str.join(","))
+                .collect()
+            )
+            out = (
+                bucket_ids.join(grouped, on="s1_id", how="left")
+                .with_columns(pl.col("match_id").fill_null(""))
+            )
+            out.write_csv(f, separator="\t", quote_style="never", include_header=False)
