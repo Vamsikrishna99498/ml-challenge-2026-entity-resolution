@@ -112,6 +112,7 @@ Following the instruction that `candidate_pairs.tsv` is the *last* filtering sta
 - Every final match is among them, as the validator confirms.
 - A stage-1 pair dropped at stage 2 can never be matched, because every decision threshold is ≥ 0.70.
 - The full stage-1 blocking output is kept and can be regenerated with `predict.score_test()`, which writes it to `work/test_cands/`. Stage-1 blocking recall is reported above (97.2% on validation).
+- **Note:** `candidate_pairs.tsv` is the output of blocking **and** the LightGBM filter, so a recall ceiling measured from it covers both stages. The blocking-only recall is 97.2% (validation).
 
 **How true matches were protected:**
 - Several independent key families cover names, phonetic forms, addresses and name × address combinations.
