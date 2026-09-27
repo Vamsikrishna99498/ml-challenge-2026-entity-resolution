@@ -17,13 +17,21 @@ import polars as pl
 import blocking
 import io_utils as io
 import prep
-from config import N_THREADS, OUTPUT_DIR, WORK_DIR
+from config import ARTIFACT_DIR, N_THREADS, OUTPUT_DIR, WORK_DIR
 from evaluate import macro_f05
 from features import FEATURES, build_features, token_idf
 
 S1_SCORE_CHUNK = 40_000
 TEST_S1_BATCH = 150_000  # S1 per blocking batch (bounds memory on the largest country)
 MIN_STORE_PROB = 0.02  # keep the uncertain band (for the neural re-scorer); thresholds are far above
+
+
+USE_ARTIFACTS = False  # set by infer.py: read model/decision from ARTIFACT_DIR
+
+
+def artifact(name):
+    """Trained file: from ARTIFACT_DIR in inference mode, else this run's WORK_DIR."""
+    return (ARTIFACT_DIR if USE_ARTIFACTS else WORK_DIR) / name
 
 
 def decide(scored, threshold, exclusive=True):
@@ -69,7 +77,7 @@ def score_test():
     threshold >= MIN_STORE_PROB: a pair below the threshold is never kept, and the best
     probability of a target that has a kept pair is itself above the threshold.
     """
-    model = lgb.Booster(model_file=str(WORK_DIR / "model.txt"))
+    model = lgb.Booster(model_file=str(artifact("model.txt")))
     targets = pl.concat([prep.load_norm("test", 2), prep.load_norm("test", 3)])
     idf = token_idf(targets)
     countries = targets["country"].unique().sort().to_list()
@@ -113,7 +121,7 @@ def score_test():
 def write_outputs(scored_path=None, threshold=None):
     """Write both submission files. Defaults: LightGBM test scores and tuned threshold;
     ce_combine passes the stacked scores and its own threshold."""
-    cfg = json.loads((WORK_DIR / "decision.json").read_text())
+    cfg = json.loads(artifact("decision.json").read_text())
     s1_ids = io.load_source("test", 1)["entity_id"]
     scored = pl.read_parquet(scored_path or WORK_DIR / "test_scored.parquet")
     kept = decide(scored, cfg["threshold"] if threshold is None else threshold, cfg["exclusive"])

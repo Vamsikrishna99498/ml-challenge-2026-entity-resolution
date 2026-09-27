@@ -45,15 +45,20 @@ def run(splits=("train", "test")):
     for split in splits:
         for source in (1, 2, 3):
             out = norm_path(split, source)
-            if out.exists():
+            tsv = io.source_tsv_path(split, source)
+            if not tsv.exists():
+                continue  # inference-only runs have no train files
+            if io.cache_is_fresh(out, tsv):
                 continue
             t = time.time()
             normalize_frame(io.load_source(split, source)).write_parquet(out)
+            io.mark_cache(out, tsv)
             print(f"normalized {split} source{source} in {time.time() - t:.0f}s")
-    if "train" in splits and not val_ids_path().exists():
+    has_train = io.source_tsv_path("train", 1).exists()
+    if "train" in splits and has_train and not val_ids_path().exists():
         s1 = io.load_source("train", 1).select("entity_id")
         s1.sample(fraction=VAL_FRACTION, seed=SEED).write_parquet(val_ids_path())
-    if "train" in splits and not translit.dict_path().exists():
+    if "train" in splits and has_train and not translit.work_dict_path().exists():
         translit.learn(load_norm_raw, load_val_ids())
 
 

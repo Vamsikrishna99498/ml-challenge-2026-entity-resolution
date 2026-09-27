@@ -36,25 +36,50 @@ def raw_parquet_path(split, source):
     return WORK_DIR / "raw" / f"{split}_source{source}.parquet"
 
 
+def fingerprint(path):
+    """Size + modification time of a source file; caches built from it store this."""
+    st = Path(path).stat()
+    return f"{st.st_size}:{st.st_mtime_ns}"
+
+
+def cache_is_fresh(cache, source_file):
+    """True if ``cache`` exists and was built from the current ``source_file``.
+
+    Guards against silently reusing caches after the input TSVs were replaced
+    (e.g. a new test set dropped into the same data folder)."""
+    stamp = Path(str(cache) + ".src")
+    return cache.exists() and stamp.exists() and stamp.read_text() == fingerprint(source_file)
+
+
+def mark_cache(cache, source_file):
+    Path(str(cache) + ".src").write_text(fingerprint(source_file))
+
+
 def load_source(split, source):
-    """Load a source table, caching it as parquet on first use."""
+    """Load a source table, caching it as parquet (rebuilt when the TSV changes)."""
     pq = raw_parquet_path(split, source)
-    if not pq.exists():
+    tsv = source_tsv_path(split, source)
+    if not cache_is_fresh(pq, tsv):
         pq.parent.mkdir(parents=True, exist_ok=True)
-        read_tsv(source_tsv_path(split, source), SOURCE_SCHEMA).write_parquet(pq)
+        df = read_tsv(tsv, SOURCE_SCHEMA).with_columns(
+            pl.col("business_name", "business_address", "country").fill_null(""))
+        df.write_parquet(pq)
+        mark_cache(pq, tsv)
     return pl.read_parquet(pq)
 
 
 def load_ground_truth():
     """Train ground truth as a long table: (s1_id, match_id). Singletons have no rows."""
     pq = WORK_DIR / "raw" / "train_ground_truth.parquet"
-    if not pq.exists():
+    gt_tsv = DATA_DIR / "train" / "train_ground_truth.tsv"
+    if not cache_is_fresh(pq, gt_tsv):
         pq.parent.mkdir(parents=True, exist_ok=True)
         gt = read_tsv(
             DATA_DIR / "train" / "train_ground_truth.tsv",
             {"source1_entity_id": pl.Utf8, "matched_entity_ids": pl.Utf8},
         )
         gt.write_parquet(pq)
+        mark_cache(pq, gt_tsv)
     gt = pl.read_parquet(pq)
     return (
         gt.filter(pl.col("matched_entity_ids") != "")

@@ -7,12 +7,15 @@
     python run_pipeline.py --stage train      # labelled pairs + LightGBM
     python run_pipeline.py --stage tune       # threshold / decision rule on validation
     python run_pipeline.py --stage predict    # score test, write output/*.tsv
+    python run_pipeline.py --stage infer      # NEW TEST DATA: shipped artefacts only, no training
+    python run_pipeline.py --stage infer --no-neural   # same, LightGBM-only
 """
 
 import argparse
 import time
 
 import ce_data
+import infer
 import predict
 import prep
 import train
@@ -25,12 +28,19 @@ STAGES = {  # "all" runs every stage except ce_data (the neural track is optiona
     "tune": predict.tune_threshold,
     "predict": lambda: (predict.score_test(), predict.write_outputs()),
 }
+EXTRA = {"infer": None}  # not part of "all"
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--stage", choices=[*STAGES, "all"], default="all")
+    ap.add_argument("--stage", choices=[*STAGES, *EXTRA, "all"], default="all")
+    ap.add_argument("--no-neural", action="store_true", help="infer: skip the cross-encoder step")
     args = ap.parse_args()
+    if args.stage == "infer":
+        t = time.time()
+        infer.run(use_neural=not args.no_neural)
+        print(f"=== stage infer done in {time.time() - t:.0f}s")
+        return
     stages = [s for s in STAGES if s != "ce_data"] if args.stage == "all" else [args.stage]
     for name in stages:
         t = time.time()

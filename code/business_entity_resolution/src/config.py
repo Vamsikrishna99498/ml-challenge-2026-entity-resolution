@@ -5,6 +5,8 @@ anywhere (e.g. a clean checkout of the submission zip):
     BER_DATA_DIR   folder containing train/ and test/   (default: <project>/dataset)
     BER_WORK_DIR   scratch folder for parquet caches and models (default: <project>/work)
     BER_OUTPUT_DIR folder for the two submission TSVs    (default: <project>/output)
+    BER_ARTIFACT_DIR trained artefacts shipped with the code: LightGBM model, decision
+                   rules, transliteration dictionary, neural model (default: <code>/artifacts)
 """
 
 import os
@@ -18,6 +20,7 @@ PROJECT_DIR = CODE_DIR.parent.parent
 DATA_DIR = Path(os.environ.get("BER_DATA_DIR", PROJECT_DIR / "dataset"))
 WORK_DIR = Path(os.environ.get("BER_WORK_DIR", PROJECT_DIR / "work"))
 OUTPUT_DIR = Path(os.environ.get("BER_OUTPUT_DIR", PROJECT_DIR / "output"))
+ARTIFACT_DIR = Path(os.environ.get("BER_ARTIFACT_DIR", CODE_DIR / "artifacts"))
 
 SEED = 42
 

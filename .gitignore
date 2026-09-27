@@ -8,3 +8,5 @@ output/*.tsv
 __pycache__/
 *.pyc
 .claude/
+# fine-tuned cross-encoder weights (~450 MB): shipped in the submission zip, not in git
+code/business_entity_resolution/artifacts/ce_model/

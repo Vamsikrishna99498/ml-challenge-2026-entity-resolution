@@ -12,14 +12,25 @@ stay honest. Built purely from the provided training data.
 import polars as pl
 
 import io_utils as io
-from config import WORK_DIR
+from config import ARTIFACT_DIR, WORK_DIR
 
 MIN_COUNT = 5     # alignment must be seen at least this often
 MIN_SHARE = 0.6   # and be the dominant target for that source token
 
 
-def dict_path():
+def work_dict_path():
+    """Dictionary learned by this run's prep stage (full-retrain path)."""
     return WORK_DIR / "translit.parquet"
+
+
+USE_ARTIFACTS = False  # set by infer.py: always use the shipped dictionary
+
+
+def dict_path():
+    """Dictionary to use: the shipped artefact in inference mode, else the one learned
+    by this run's prep stage (falling back to the artefact if none was learned)."""
+    p = work_dict_path()
+    return ARTIFACT_DIR / "translit.parquet" if USE_ARTIFACTS or not p.exists() else p
 
 
 def learn(load_norm_raw, val_ids):
@@ -42,12 +53,12 @@ def learn(load_norm_raw, val_ids):
     totals = aligned.group_by("src").len("tot")
     best = (
         counts.join(totals, on="src")
-        .sort("n", descending=True)
-        .group_by("src").first()
+        .sort(["n", "dst"], descending=[True, False])  # deterministic tie-break
+        .group_by("src", maintain_order=True).first()
         .filter((pl.col("n") >= MIN_COUNT) & (pl.col("n") / pl.col("tot") >= MIN_SHARE))
         .select("src", "dst")
     )
-    best.write_parquet(dict_path())
+    best.write_parquet(work_dict_path())
     print(f"  transliteration dictionary: {best.height} tokens from {pairs.height:,} aligned names")
     return best
 
