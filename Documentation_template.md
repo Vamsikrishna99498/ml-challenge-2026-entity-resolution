@@ -153,7 +153,7 @@ Records are normalized first (`normalize.py`):
 | v2 | learned transliteration dictionary | 0.9494 | – |
 | E2 | IDF-weighted and long-number features | 0.9547 | – |
 | E4 | larger candidate lists | 0.9559 | 0.948 |
-| **E5** | **blocking v3 + 51 features (composite keys, rivals)** | **0.9662** (US 0.9722, India 0.9572) | [fill in] |
+| **E5** | **blocking v3 + 51 features (composite keys, rivals)** | **0.9662** (US 0.9722, India 0.9572) | **0.958** |
 
 - **F0.5 score (macro, validation):** 0.9662. The blocking ceiling is 0.990, so ~0.024 is lost in matching and ~0.010 in blocking.
 - **Common false positives (wrong merges):**
