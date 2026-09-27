@@ -6,16 +6,30 @@ import time
 import polars as pl
 
 import io_utils as io
+import translit
 from config import SEED, VAL_FRACTION, WORK_DIR
-from normalize import normalize_frame
+from normalize import LEGAL, normalize_frame
+
+_TRANSLIT = None
 
 
 def norm_path(split, source):
     return WORK_DIR / "norm" / f"{split}_source{source}.parquet"
 
 
-def load_norm(split, source):
+def load_norm_raw(split, source):
     return pl.read_parquet(norm_path(split, source))
+
+
+def load_norm(split, source):
+    """Normalized table with the learned transliteration dictionary applied."""
+    global _TRANSLIT
+    df = load_norm_raw(split, source)
+    if _TRANSLIT is None and translit.dict_path().exists():
+        _TRANSLIT = pl.read_parquet(translit.dict_path())
+    if _TRANSLIT is not None:
+        df = translit.apply(df, _TRANSLIT, LEGAL)
+    return df
 
 
 def val_ids_path():
@@ -39,6 +53,8 @@ def run(splits=("train", "test")):
     if "train" in splits and not val_ids_path().exists():
         s1 = io.load_source("train", 1).select("entity_id")
         s1.sample(fraction=VAL_FRACTION, seed=SEED).write_parquet(val_ids_path())
+    if "train" in splits and not translit.dict_path().exists():
+        translit.learn(load_norm_raw, load_val_ids())
 
 
 if __name__ == "__main__":

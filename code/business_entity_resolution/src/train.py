@@ -18,10 +18,13 @@ from config import N_THREADS, SEED, WORK_DIR
 from features import FEATURES, build_features
 
 N_TRAIN_S1 = 400_000
+# Capped for inference speed: scoring ~90M test pairs with 1,882 trees took ~50 min;
+# validation log loss improved by only ~1% after tree 600.
+MAX_TREES = 700
 
 PARAMS = {
     "objective": "binary",
-    "learning_rate": 0.08,
+    "learning_rate": 0.1,
     "num_leaves": 127,
     "min_data_in_leaf": 200,
     "feature_fraction": 0.8,
@@ -73,7 +76,7 @@ def run():
     dtr = lgb.Dataset(tr.select(FEATURES).to_numpy(), tr["label"].to_numpy(), feature_name=FEATURES)
     dva = lgb.Dataset(va.select(FEATURES).to_numpy(), va["label"].to_numpy(), reference=dtr)
     model = lgb.train(
-        PARAMS, dtr, num_boost_round=2000, valid_sets=[dva],
+        PARAMS, dtr, num_boost_round=MAX_TREES, valid_sets=[dva],
         callbacks=[lgb.early_stopping(50), lgb.log_evaluation(100)],
     )
     model.save_model(str(WORK_DIR / "model.txt"))

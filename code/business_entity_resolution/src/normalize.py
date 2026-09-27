@@ -27,9 +27,12 @@ LEGAL = {
     "ltd": "ltd", "limited": "ltd", "limiteda": "ltd", "pvt": "pvt", "private": "pvt",
     "praivet": "pvt", "praivheta": "pvt", "plc": "plc", "pllc": "pllc", "public": "public",
     "sa": "sa", "sas": "sas", "sasu": "sas", "sarl": "sarl", "eurl": "eurl", "sci": "sci",
-    "ets": "ets", "etablissements": "ets", "gmbh": "gmbh", "the": "", "and": "",
+    "ets": "ets", "etablissements": "ets", "gmbh": "gmbh", "ei": "ei", "the": "", "and": "",
     "dba": "", "aka": "",
 }
+
+# Spelling variants of common name words.
+NAME_MAP = {"shri": "sri", "shree": "sri", "shreee": "sri", "enterprise": "enterprises"}
 
 # Address token canonicalization. "saint" and "st" collapse together on purpose:
 # the data uses SAINT as a noisy expansion of St (street) and St as short for Saint.
@@ -82,7 +85,7 @@ def normalize_name(raw):
             if LEGAL[t]:
                 legal.append(LEGAL[t])
         else:
-            core.append(t)
+            core.append(NAME_MAP.get(t, t))
     if not core:  # name made only of legal words: keep them as the core
         core = legal
     name_core = " ".join(core)
