@@ -23,9 +23,9 @@ import numpy as np
 import polars as pl
 
 MAX_DF = 400
-K_TOTAL = 50
-K_NAME = 20
-K_ADDR = 20
+K_TOTAL = 70
+K_NAME = 25
+K_ADDR = 25
 S1_CHUNK = 50_000
 
 KEY_CHUNK = 500_000

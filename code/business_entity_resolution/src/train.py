@@ -20,7 +20,7 @@ from features import FEATURES, build_features, token_idf
 # blocking outputs kept in the pairs cache, so features can be rebuilt without re-blocking
 CAND_COLS = ["s1_id", "match_id", "name_score", "addr_score", "blk_score", "n_shared", "blk_rank"]
 
-N_TRAIN_S1 = 400_000
+N_TRAIN_S1 = 300_000  # 300k x ~72 candidates keeps training pairs ~21M (fits 15 GB)
 # Capped for inference speed: scoring ~90M test pairs with 1,882 trees took ~50 min;
 # validation log loss improved by only ~1% after tree 600.
 MAX_TREES = 700
