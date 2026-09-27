@@ -177,17 +177,18 @@ def generate_candidates(s1, targets, verbose=True):
             )
             .with_columns((pl.col("name_score") + pl.col("addr_score") + pl.col("combo_score")).alias("blk_score"))
         )
+        # ties broken by target row id, so the kept set is identical on every run
         top = pl.concat([
-            pairs.sort("blk_score", descending=True).group_by("rid").head(K_TOTAL),
-            pairs.filter(pl.col("name_score") > 0).sort("name_score", descending=True).group_by("rid").head(K_NAME),
-            pairs.filter(pl.col("addr_score") > 0).sort("addr_score", descending=True).group_by("rid").head(K_ADDR),
-            pairs.filter(pl.col("combo_score") > 0).sort("combo_score", descending=True).group_by("rid").head(K_COMBO),
+            pairs.sort(["blk_score", "tid"], descending=[True, False]).group_by("rid", maintain_order=True).head(K_TOTAL),
+            pairs.filter(pl.col("name_score") > 0).sort(["name_score", "tid"], descending=[True, False]).group_by("rid", maintain_order=True).head(K_NAME),
+            pairs.filter(pl.col("addr_score") > 0).sort(["addr_score", "tid"], descending=[True, False]).group_by("rid", maintain_order=True).head(K_ADDR),
+            pairs.filter(pl.col("combo_score") > 0).sort(["combo_score", "tid"], descending=[True, False]).group_by("rid", maintain_order=True).head(K_COMBO),
         ]).unique(["rid", "tid"])
         out.append(top)
         if verbose and start // S1_CHUNK % 5 == 0:
             print(f"  s1 {start:,}/{s1.height:,} ({time.time() - t0:.0f}s)")
     cands = pl.concat(out)
-    cands = cands.with_columns(
+    cands = cands.sort("rid", "tid").with_columns(
         pl.col("blk_score").rank("ordinal", descending=True).over("rid").cast(pl.UInt16).alias("blk_rank")
     )
     cands = (
