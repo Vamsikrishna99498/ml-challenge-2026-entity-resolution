@@ -1,0 +1,9 @@
+# data and generated artefacts (large / reproducible)
+dataset/
+work/
+output/*.tsv
+*.zip
+# environment
+.venv/
+__pycache__/
+*.pyc
