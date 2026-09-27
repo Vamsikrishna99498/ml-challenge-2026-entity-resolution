@@ -1,0 +1,45 @@
+"""Stage 'prep': normalize every source table once and cache it as parquet;
+create the train/validation split of Source 1 ids."""
+
+import time
+
+import polars as pl
+
+import io_utils as io
+from config import SEED, VAL_FRACTION, WORK_DIR
+from normalize import normalize_frame
+
+
+def norm_path(split, source):
+    return WORK_DIR / "norm" / f"{split}_source{source}.parquet"
+
+
+def load_norm(split, source):
+    return pl.read_parquet(norm_path(split, source))
+
+
+def val_ids_path():
+    return WORK_DIR / "val_s1_ids.parquet"
+
+
+def load_val_ids():
+    return pl.read_parquet(val_ids_path())["entity_id"]
+
+
+def run(splits=("train", "test")):
+    (WORK_DIR / "norm").mkdir(parents=True, exist_ok=True)
+    for split in splits:
+        for source in (1, 2, 3):
+            out = norm_path(split, source)
+            if out.exists():
+                continue
+            t = time.time()
+            normalize_frame(io.load_source(split, source)).write_parquet(out)
+            print(f"normalized {split} source{source} in {time.time() - t:.0f}s")
+    if "train" in splits and not val_ids_path().exists():
+        s1 = io.load_source("train", 1).select("entity_id")
+        s1.sample(fraction=VAL_FRACTION, seed=SEED).write_parquet(val_ids_path())
+
+
+if __name__ == "__main__":
+    run()
