@@ -1,6 +1,6 @@
 # Business Entity Resolution: reproducible pipeline
 
-These are the final submission's matches (public leaderboard **0.967**, validation macro F0.5 **0.9747**). The pipeline has five parts:
+These are the final submission's matches (validation macro F0.5 **0.9753**; public leaderboard 0.967 with the earlier 1-epoch neural model). The pipeline has five parts:
 1. **Normalization.** Rule-based, with a transliteration dictionary learned from the training ground truth.
 2. **Blocking v3.** IDF-weighted token blocking with composite keys.
 3. **LightGBM matcher.** 51 country-agnostic features.
@@ -62,7 +62,7 @@ This needs only `dataset/test/test_source{1,2,3}.tsv` and the files in `artifact
 
 **Runtime on the full test set:** about 50 min for blocking and LightGBM, plus the neural band (~2.7M pairs): about 9 min on a GPU or about 1–2 h on CPU.
 
-We checked that rebuilding the stacker from `ce_decision.json` reproduces the submitted `matching_results.tsv` exactly (5,691,986 matches).
+We checked that rebuilding the stacker from `ce_decision.json` reproduces the submitted `matching_results.tsv` exactly (5,684,262 matches).
 
 ## 4. Option B: full retrain from the training data
 ```bash

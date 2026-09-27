@@ -19,7 +19,7 @@ We built a cascade pipeline. Everything runs on CPU except one GPU fine-tuning s
 
 The main innovation was error-driven blocking. 99.8% of the true pairs lost by plain token blocking shared a word with their S1 record, but only a common word whose key was discarded by the frequency cap. Combining two common words into one key makes it rare again, and that raised the recall ceiling from 0.981 to 0.990.
 
-Held-out validation macro F0.5 is **0.9662** with LightGBM alone (US 0.972, India 0.957). An optional multilingual cross-encoder (Apache-2.0, 118M parameters) re-scores the uncertain 2% of pairs; combined with LightGBM through a small stacker, the **final validation F0.5 is 0.9747** and the **public leaderboard score is 0.967**. Validation has tracked the public leaderboard within ~0.008 across all four submissions (0.937 → 0.948 → 0.958 → 0.967).
+Held-out validation macro F0.5 is **0.9662** with LightGBM alone (US 0.972, India 0.957). An optional multilingual cross-encoder (Apache-2.0, 118M parameters) re-scores the uncertain 2% of pairs; combined with LightGBM through a small stacker, the **final validation F0.5 is 0.9753** (public leaderboard 0.967 with the earlier 1-epoch neural model). Validation has tracked the public leaderboard within ~0.008 across all four submissions (0.937 → 0.948 → 0.958 → 0.967).
 
 ---
 
@@ -106,7 +106,7 @@ Records are normalized first (`normalize.py`):
 |---|---|---|
 | 1. blocking v3 | the keys above, top-K per score channel | ~150M (~87 per S1) |
 | 2. LightGBM filter | scores every stage-1 pair and keeps those with probability ≥ 0.02 | **7,665,145** |
-| 3. final model | neural re-scorer + stacker + exclusive assignment + threshold, run **only** on the stage-2 pairs | 5,691,986 matches |
+| 3. final model | neural re-scorer + stacker + exclusive assignment + threshold, run **only** on the stage-2 pairs | 5,684,262 matches |
 
 Following the instruction that `candidate_pairs.tsv` is the *last* filtering stage (the set the final model actually runs inference on), `output/candidate_pairs.tsv` contains the **7,665,145 stage-2 pairs**:
 - Every final match is among them, as the validator confirms.
@@ -159,11 +159,11 @@ Following the instruction that `candidate_pairs.tsv` is the *last* filtering sta
 3. **Rejected alternatives:** expected-F0.5 per-entity decoding (0.9480 vs 0.9494 at the time) and a stage-2 "rivals" model on stage-1 probabilities (−0.0005). The fixed threshold was better calibrated.
 
 **Optional neural re-scorer** (`ce_data.py`, `notebooks/ce_lightning.ipynb`, `ce_combine.py`):
-- A multilingual cross-encoder, `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (Apache-2.0, 118M parameters), fine-tuned for 1 epoch on a GPU.
+- A multilingual cross-encoder, `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (Apache-2.0, 118M parameters), fine-tuned on a GPU (final model: the 1.5-epoch checkpoint of a 3-epoch run; an earlier 1-epoch model gave the E6 submission).
 - **Training sample:** 2.1M pairs from an entity-level, stratified sample of training S1 entities (country × native-script × match-count bucket, proportional allocation), containing all positives, all hard negatives and 10% of other negatives.
-- **Held-out monitor after 1 epoch:** log loss 0.0077, AUC 0.99978.
+- **Held-out monitor:** log loss 0.0077 / AUC 0.99978 after 1 epoch; **0.0062 / 0.99985** for the final 1.5-epoch checkpoint.
 - **How it is used:** it re-scores only the uncertain band (LightGBM probability 0.02–0.98). A logistic stacker combines it with LightGBM.
-- **Acceptance rule:** it is used only if, on held-out validation half B, the gain over LightGBM alone is ≥ +0.003 with a paired-bootstrap 95% interval above zero. **Result:** accepted. On validation half B, F0.5 went from 0.9659 (LightGBM alone) to 0.9742 (+ neural), a gain of +0.0082 with a 95% bootstrap interval of [+0.0078, +0.0087]. After refitting on all of validation, F0.5 is 0.9747 at threshold 0.70. Uncertain-band AUC: neural 0.948 vs LightGBM 0.919.
+- **Acceptance rule:** it is used only if, on held-out validation half B, the gain over LightGBM alone is ≥ +0.003 with a paired-bootstrap 95% interval above zero. **Result:** accepted. Final model: on validation half B, F0.5 went from 0.9659 (LightGBM alone) to **0.9748** (+ neural), a gain of +0.0088 with a 95% bootstrap interval of [+0.0084, +0.0093]. After refitting on all of validation, F0.5 is **0.9753** at threshold 0.70. Uncertain-band AUC: neural 0.955 vs LightGBM 0.919. (The 1-epoch model, E6: half B 0.9742, refit 0.9747.)
 
 ---
 
@@ -175,9 +175,10 @@ Following the instruction that `candidate_pairs.tsv` is the *last* filtering sta
 | E2 | IDF-weighted and long-number features | 0.9547 | – |
 | E4 | larger candidate lists | 0.9559 | 0.948 |
 | E5 | blocking v3 + 51 features (composite keys, rivals) | 0.9662 (US 0.9722, India 0.9572) | 0.958 |
-| **E6** | **+ neural cross-encoder on the uncertain band, logistic stacker** | **0.9747** (half-B gain +0.0082) | **0.967** |
+| E6 | + neural cross-encoder (1 epoch) on the uncertain band, logistic stacker | 0.9747 (half-B gain +0.0082) | 0.967 |
+| **E7 (final)** | **neural re-scorer: 1.5-epoch checkpoint** | **0.9753** (half-B gain +0.0088) | [pending] |
 
-- **F0.5 score (macro, validation):** **0.9747** for the final pipeline (0.9662 with LightGBM alone). The blocking ceiling is 0.990, so ~0.016 is lost in matching and ~0.010 in blocking.
+- **F0.5 score (macro, validation):** **0.9753** for the final pipeline (0.9662 with LightGBM alone). The blocking ceiling is 0.990, so ~0.016 is lost in matching and ~0.010 in blocking.
 - **Common false positives (wrong merges):**
   - Look-alike businesses in the same area: chains, branches, and family firms with near-identical names (70% of wrong merges have name similarity ≥ 90).
   - Records with empty addresses, where only the name is available.
@@ -196,7 +197,7 @@ Error analysis drove every major gain:
 - weighting evidence by rarity
 - composite keys that make common words discriminative again
 
-Together these took validation F0.5 from 0.9455 to 0.9662 with a CPU-only LightGBM pipeline. A multilingual cross-encoder then re-scored only the uncertain 2% of pairs and added +0.008, for a final **0.9747 on validation and 0.967 on the public leaderboard**. The remaining gap is mostly look-alike businesses and name-only records. Keeping train, validation and test on exactly the same blocking procedure, and tuning directly on the leaderboard metric, made validation a reliable guide throughout.
+Together these took validation F0.5 from 0.9455 to 0.9662 with a CPU-only LightGBM pipeline. A multilingual cross-encoder then re-scored only the uncertain 2% of pairs and added +0.008, for a final **0.9753 on validation** (0.967 on the public leaderboard with the 1-epoch model). The remaining gap is mostly look-alike businesses and name-only records. Keeping train, validation and test on exactly the same blocking procedure, and tuning directly on the leaderboard metric, made validation a reliable guide throughout.
 
 ---
 
