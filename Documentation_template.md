@@ -187,7 +187,9 @@ The code is in `code/business_entity_resolution/`: all source in `src/`, plus `R
 cd code/business_entity_resolution/src
 python run_pipeline.py --stage all      # prep → pairs → train → tune → predict
 ```
-It writes `output/matching_results.tsv` and `output/candidate_pairs.tsv`. Stages can be run one at a time with `--stage prep|pairs|train|tune|predict`.
+It writes `output/matching_results.tsv` and `output/candidate_pairs.tsv` (LightGBM-only; full retrain).
+
+**Predicting on a new test set without retraining:** `python run_pipeline.py --stage infer` uses the trained artefacts shipped in `code/business_entity_resolution/artifacts/`: the LightGBM model, thresholds, the transliteration dictionary, the stacker coefficients and the fine-tuned cross-encoder. Caches are fingerprinted against the source TSVs, so replaced test files are always re-read. Rebuilding the stacker from the saved coefficients reproduces the submitted file exactly. Stages can be run one at a time with `--stage prep|pairs|train|tune|predict`.
 
 The optional neural track:
 1. `--stage ce_data`
