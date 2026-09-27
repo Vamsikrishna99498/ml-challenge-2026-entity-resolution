@@ -142,7 +142,7 @@ Records are normalized first (`normalize.py`):
 - **Training sample:** 2.1M pairs from an entity-level, stratified sample of training S1 entities (country × native-script × match-count bucket, proportional allocation), containing all positives, all hard negatives and 10% of other negatives.
 - **Held-out monitor after 1 epoch:** log loss 0.0077, AUC 0.99978.
 - **How it is used:** it re-scores only the uncertain band (LightGBM probability 0.02–0.98). A logistic stacker combines it with LightGBM.
-- **Acceptance rule:** it is used only if, on held-out validation half B, the gain over LightGBM alone is ≥ +0.003 with a paired-bootstrap 95% interval above zero. [Result: fill in after ce_combine.]
+- **Acceptance rule:** it is used only if, on held-out validation half B, the gain over LightGBM alone is ≥ +0.003 with a paired-bootstrap 95% interval above zero. **Result:** accepted. On validation half B, F0.5 went from 0.9659 (LightGBM alone) to 0.9742 (+ neural), a gain of +0.0082 with a 95% bootstrap interval of [+0.0078, +0.0087]. After refitting on all of validation, F0.5 is 0.9747 at threshold 0.70. Uncertain-band AUC: neural 0.948 vs LightGBM 0.919.
 
 ---
 
@@ -153,7 +153,8 @@ Records are normalized first (`normalize.py`):
 | v2 | learned transliteration dictionary | 0.9494 | – |
 | E2 | IDF-weighted and long-number features | 0.9547 | – |
 | E4 | larger candidate lists | 0.9559 | 0.948 |
-| **E5** | **blocking v3 + 51 features (composite keys, rivals)** | **0.9662** (US 0.9722, India 0.9572) | **0.958** |
+| E5 | blocking v3 + 51 features (composite keys, rivals) | 0.9662 (US 0.9722, India 0.9572) | 0.958 |
+| **E6** | **+ neural cross-encoder on the uncertain band, logistic stacker** | **0.9747** (half-B gain +0.0082) | [fill in] |
 
 - **F0.5 score (macro, validation):** 0.9662. The blocking ceiling is 0.990, so ~0.024 is lost in matching and ~0.010 in blocking.
 - **Common false positives (wrong merges):**
