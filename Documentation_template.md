@@ -7,10 +7,15 @@
 ---
 
 ## 1. Executive Summary
-We built a CPU-only pipeline in three stages:
+We built a cascade pipeline. Everything runs on CPU except one GPU fine-tuning step for the neural re-scorer.
 - **Rule-based normalization** with a transliteration dictionary learned from the training ground truth.
 - **IDF-weighted token blocking with composite keys:** name × address word, exact name, name prefix and address bigram. Pair recall on validation is 97.2%, and the best possible F0.5 is 0.990.
-- **A LightGBM matcher** on 51 country-agnostic similarity and rival features. It is followed by exclusive assignment of each S2/S3 record to its best S1 entity and a probability threshold tuned for macro F0.5.
+- **A LightGBM matcher** on 51 country-agnostic similarity and rival features. It scores every blocked pair and acts as a filter: pairs below probability 0.02 are dropped.
+- **A final decision model** on the remaining pairs:
+  - a multilingual cross-encoder re-scores the uncertain band
+  - a logistic stacker combines its score with LightGBM's
+  - each S2/S3 record is assigned exclusively to its best S1 entity
+  - a probability threshold tuned for macro F0.5 makes the final cut
 
 The main innovation was error-driven blocking. 99.8% of the true pairs lost by plain token blocking shared a word with their S1 record, but only a common word whose key was discarded by the frequency cap. Combining two common words into one key makes it rare again, and that raised the recall ceiling from 0.981 to 0.990.
 
@@ -42,7 +47,11 @@ Held-out validation macro F0.5 is **0.9662** with LightGBM alone (US 0.972, Indi
   - number variants (`AF-684` vs `AF-0684`, `45th` vs `45ND`), and house numbers that are truncated or missing
 
 ### 2.2 Solution Strategy
-**Approach type:** blocking + gradient-boosted classifier + a global decision rule, CPU only.
+**Approach type:** a hybrid cascade:
+1. blocking
+2. gradient-boosted classifier (also the candidate filter)
+3. neural cross-encoder re-scoring of the uncertain pairs, with a logistic stacker
+4. a global decision rule (exclusive assignment + threshold)
 
 **Core innovations:**
 1. A **learned transliteration dictionary.** Native-script and Latin versions of the same name in the training ground truth are aligned token by token (496 mappings, e.g. `imtrnesnl → international`). It covers 67% of native-script name tokens in test.
@@ -86,7 +95,7 @@ Records are normalized first (`normalize.py`):
 
 | blocking version | pair recall | candidates / S1 | F0.5 ceiling (perfect matcher) |
 |---|---|---|---|
-| v1: n, k, z, a, m keys, top-50/20/20 | 93.5% | 54 | 0.975 |
+| v1: n, k, z, b, a, m keys, top-50/20/20 | 93.5% | 54 | 0.975 |
 | v2: + learned transliteration | 94.2% | 54 | – (not measured) |
 | v2 + larger top-K (70/25/25) | 94.7% | 73 | 0.981 |
 | **v3: + e, p, g, x composite keys** | **97.2%** (US 98.0%, India 96.0%) | **88** | **0.990** |
@@ -143,7 +152,7 @@ Following the instruction that `candidate_pairs.tsv` is the *last* filtering sta
 
 **Decision rule and threshold selection:**
 1. **Exclusive assignment:** each S2/S3 record is kept only for the S1 entity that gives it the highest probability, since this is always the case in the training data.
-2. **Threshold:** a grid search maximizes macro F0.5 on the validation split. The chosen value is **0.75**, and the curve is flat between 0.65 and 0.80.
+2. **Threshold:** a grid search maximizes macro F0.5 on the validation split. For LightGBM alone the chosen value is **0.75**, and the curve is flat between 0.65 and 0.80. With the neural stacker, the final submitted pipeline uses **0.70**; see the neural re-scorer section below.
 
    F0.5 penalizes a wrong match four times more than a missed one. A candidate is worth adding only if its probability exceeds F / 1.25, where F is the entity's current F0.5, which explains the high threshold.
 3. **Rejected alternatives:** expected-F0.5 per-entity decoding (0.9480 vs 0.9494 at the time) and a stage-2 "rivals" model on stage-1 probabilities (−0.0005). The fixed threshold was better calibrated.
@@ -167,7 +176,7 @@ Following the instruction that `candidate_pairs.tsv` is the *last* filtering sta
 | E5 | blocking v3 + 51 features (composite keys, rivals) | 0.9662 (US 0.9722, India 0.9572) | 0.958 |
 | **E6** | **+ neural cross-encoder on the uncertain band, logistic stacker** | **0.9747** (half-B gain +0.0082) | **0.967** |
 
-- **F0.5 score (macro, validation):** 0.9662. The blocking ceiling is 0.990, so ~0.024 is lost in matching and ~0.010 in blocking.
+- **F0.5 score (macro, validation):** **0.9747** for the final pipeline (0.9662 with LightGBM alone). The blocking ceiling is 0.990, so ~0.016 is lost in matching and ~0.010 in blocking.
 - **Common false positives (wrong merges):**
   - Look-alike businesses in the same area: chains, branches, and family firms with near-identical names (70% of wrong merges have name similarity ≥ 90).
   - Records with empty addresses, where only the name is available.
@@ -186,7 +195,7 @@ Error analysis drove every major gain:
 - weighting evidence by rarity
 - composite keys that make common words discriminative again
 
-Together these took validation F0.5 from 0.9455 to 0.9662 on a CPU-only laptop. The remaining gap is mostly look-alike businesses and name-only records, where richer text models (the optional cross-encoder) and rival-aware decisions are the natural next step. Keeping train, validation and test on exactly the same blocking procedure, and tuning directly on the leaderboard metric, made validation a reliable guide throughout.
+Together these took validation F0.5 from 0.9455 to 0.9662 with a CPU-only LightGBM pipeline. A multilingual cross-encoder then re-scored only the uncertain 2% of pairs and added +0.008, for a final **0.9747 on validation and 0.967 on the public leaderboard**. The remaining gap is mostly look-alike businesses and name-only records. Keeping train, validation and test on exactly the same blocking procedure, and tuning directly on the leaderboard metric, made validation a reliable guide throughout.
 
 ---
 
@@ -200,7 +209,9 @@ python run_pipeline.py --stage all      # prep → pairs → train → tune → 
 ```
 It writes `output/matching_results.tsv` and `output/candidate_pairs.tsv` (LightGBM-only; full retrain).
 
-**Predicting on a new test set without retraining:** `python run_pipeline.py --stage infer` uses the trained artefacts shipped in `code/business_entity_resolution/artifacts/`: the LightGBM model, thresholds, the transliteration dictionary, the stacker coefficients and the fine-tuned cross-encoder. Caches are fingerprinted against the source TSVs, so replaced test files are always re-read. Rebuilding the stacker from the saved coefficients reproduces the submitted file exactly. Stages can be run one at a time with `--stage prep|pairs|train|tune|predict`.
+**Predicting on a new test set without retraining:** `python run_pipeline.py --stage infer` uses the trained artefacts shipped in `code/business_entity_resolution/artifacts/`: the LightGBM model, thresholds, the transliteration dictionary and the stacker coefficients.
+
+The fine-tuned cross-encoder (`ce_model/`, ~450 MB) is **not included**, because of the upload size limit. It is re-created with notebook Part A and placed in `artifacts/ce_model/`. Without it, `--stage infer` writes the LightGBM-only result (validation 0.9662). Caches are fingerprinted against the source TSVs, so replaced test files are always re-read. Rebuilding the stacker from the saved coefficients reproduces the submitted file exactly. Stages can be run one at a time with `--stage prep|pairs|train|tune|predict`.
 
 The optional neural track:
 1. `--stage ce_data`

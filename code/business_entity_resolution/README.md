@@ -44,7 +44,7 @@ This needs only `dataset/test/test_source{1,2,3}.tsv` and the files in `artifact
 | `decision.json` | LightGBM threshold 0.75 + exclusivity (used by `--no-neural`) |
 | `translit.parquet` | learned transliteration dictionary |
 | `ce_decision.json` | stacker coefficients + threshold 0.70 for LightGBM + neural |
-| `ce_model/` | fine-tuned cross-encoder (config, weights, tokenizer) |
+| `ce_model/` | fine-tuned cross-encoder (config, weights, tokenizer). **Not in the submission zip** (~450 MB, over the upload limit): train it with notebook Part A and copy it here. Without it, `infer` writes the LightGBM-only result. |
 
 **Steps:**
 1. Normalize the test sources.
