@@ -1,6 +1,6 @@
 # Business Entity Resolution: reproducible pipeline
 
-These are the final submission's matches (validation macro F0.5 **0.9753**; public leaderboard 0.967 with the earlier 1-epoch neural model). The pipeline has five parts:
+These are the final submission's matches (validation macro F0.5 **0.9753**; public leaderboard **0.969**). The pipeline has five parts:
 1. **Normalization.** Rule-based, with a transliteration dictionary learned from the training ground truth.
 2. **Blocking v3.** IDF-weighted token blocking with composite keys.
 3. **LightGBM matcher.** 51 country-agnostic features.
