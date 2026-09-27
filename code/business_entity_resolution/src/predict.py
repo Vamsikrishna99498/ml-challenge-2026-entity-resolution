@@ -8,6 +8,7 @@ Decision rule:
 """
 
 import json
+import re
 
 import lightgbm as lgb
 import numpy as np
@@ -20,7 +21,8 @@ from config import N_THREADS, OUTPUT_DIR, WORK_DIR
 from evaluate import macro_f05
 from features import FEATURES, build_features, token_idf
 
-S1_SCORE_CHUNK = 150_000
+S1_SCORE_CHUNK = 80_000
+MIN_STORE_PROB = 0.02  # keep the uncertain band (for the neural re-scorer); thresholds are far above
 
 
 def decide(scored, threshold, exclusive=True):
@@ -56,43 +58,62 @@ def tune_threshold():
 
 
 def score_test():
-    """Block, featurize and score the full test set, chunked by S1 to bound memory."""
+    """Block, featurize and score the full test set with bounded memory.
+
+    One country at a time (records are only compared within a country, so this is
+    exact); candidates go to disk per country; only pairs with prob >= MIN_STORE_PROB
+    are kept. Filtering before exclusivity gives the same final matches for any
+    threshold >= MIN_STORE_PROB: a pair below the threshold is never kept, and the best
+    probability of a target that has a kept pair is itself above the threshold.
+    """
     model = lgb.Booster(model_file=str(WORK_DIR / "model.txt"))
-    s1 = prep.load_norm("test", 1)
     targets = pl.concat([prep.load_norm("test", 2), prep.load_norm("test", 3)])
     idf = token_idf(targets)
-    scored, cand_parts = [], []
-    for country in s1["country"].unique().sort().to_list():
+    countries = targets["country"].unique().sort().to_list()
+    del targets
+    s1_countries = prep.load_norm("test", 1)["country"].unique().sort().to_list()
+    cand_dir = WORK_DIR / "test_cands"
+    cand_dir.mkdir(parents=True, exist_ok=True)
+    for f in cand_dir.glob("*.parquet"):
+        f.unlink()
+    scored = []
+    for country in s1_countries:
         print(f"country {country}")
-        s1_c = s1.filter(pl.col("country") == country)
-        tg_c = targets.filter(pl.col("country") == country)
+        s1_c = prep.load_norm("test", 1).filter(pl.col("country") == country)
+        tg_c = (pl.concat([prep.load_norm("test", 2), prep.load_norm("test", 3)])
+                .filter(pl.col("country") == country)) if country in countries else None
+        if tg_c is None or tg_c.height == 0:
+            continue  # no S2/S3 records for this label: every S1 gets an empty list
         cands = blocking.generate_candidates(s1_c, tg_c)
-        cand_parts.append(cands.select("s1_id", "match_id"))
+        cands.select("s1_id", "match_id").write_parquet(cand_dir / f"{re.sub(r'[^A-Za-z0-9]+', '_', country)}.parquet")
         ids = cands["s1_id"].unique()
         for i in range(0, len(ids), S1_SCORE_CHUNK):
             chunk_ids = ids.slice(i, S1_SCORE_CHUNK)
             ch = cands.filter(pl.col("s1_id").is_in(chunk_ids.implode()))
             f = build_features(ch, s1_c, tg_c, idf)
             prob = model.predict(f.select(FEATURES).to_numpy(), num_threads=N_THREADS)
-            scored.append(f.select("s1_id", "match_id").with_columns(pl.Series("prob", prob)))
-        del cands
+            scored.append(f.select("s1_id", "match_id").with_columns(pl.Series("prob", prob))
+                          .filter(pl.col("prob") >= MIN_STORE_PROB))
+            print(f"  scored {min(i + S1_SCORE_CHUNK, len(ids)):,}/{len(ids):,} S1")
+        del cands, s1_c, tg_c
     scored = pl.concat(scored)
     scored.write_parquet(WORK_DIR / "test_scored.parquet")
-    pl.concat(cand_parts).write_parquet(WORK_DIR / "test_candidates.parquet")
     return scored
 
 
-def write_outputs():
+def write_outputs(scored_path=None, threshold=None):
+    """Write both submission files. Defaults: LightGBM test scores and tuned threshold;
+    ce_combine passes the stacked scores and its own threshold."""
     cfg = json.loads((WORK_DIR / "decision.json").read_text())
     s1_ids = io.load_source("test", 1)["entity_id"]
-    scored = pl.read_parquet(WORK_DIR / "test_scored.parquet")
-    kept = decide(scored, cfg["threshold"], cfg["exclusive"])
-    del scored  # ~90M rows; free before the candidate file is written
+    scored = pl.read_parquet(scored_path or WORK_DIR / "test_scored.parquet")
+    kept = decide(scored, cfg["threshold"] if threshold is None else threshold, cfg["exclusive"])
+    del scored
     io.write_id_lists(kept, s1_ids, OUTPUT_DIR / "matching_results.tsv", "matched_entity_ids")
     n_empty = len(s1_ids) - kept["s1_id"].n_unique()
     print(f"wrote matching_results.tsv: {kept.height:,} matches, {n_empty:,} S1 with no match")
     del kept
-    io.write_id_lists_bucketed(WORK_DIR / "test_candidates.parquet", s1_ids,
+    io.write_id_lists_bucketed(str(WORK_DIR / "test_cands" / "*.parquet"), s1_ids,
                                OUTPUT_DIR / "candidate_pairs.tsv", "candidate_entity_ids")
     print("wrote candidate_pairs.tsv")
 

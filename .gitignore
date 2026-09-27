@@ -7,3 +7,4 @@ output/*.tsv
 .venv/
 __pycache__/
 *.pyc
+.claude/
