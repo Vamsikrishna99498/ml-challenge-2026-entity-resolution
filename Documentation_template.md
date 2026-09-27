@@ -14,7 +14,7 @@ We built a CPU-only pipeline in three stages:
 
 The main innovation was error-driven blocking. 99.8% of the true pairs lost by plain token blocking shared a word with their S1 record, but only a common word whose key was discarded by the frequency cap. Combining two common words into one key makes it rare again, and that raised the recall ceiling from 0.981 to 0.990.
 
-Held-out validation macro F0.5 is **0.9662** (US 0.972, India 0.957). Validation has tracked the public leaderboard within ~0.008 across submissions.
+Held-out validation macro F0.5 is **0.9662** with LightGBM alone (US 0.972, India 0.957). An optional multilingual cross-encoder (Apache-2.0, 118M parameters) re-scores the uncertain 2% of pairs; combined with LightGBM through a small stacker, the **final validation F0.5 is 0.9747** and the **public leaderboard score is 0.967**. Validation has tracked the public leaderboard within ~0.008 across all four submissions (0.937 → 0.948 → 0.958 → 0.967).
 
 ---
 
