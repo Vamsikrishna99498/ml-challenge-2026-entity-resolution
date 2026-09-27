@@ -7,13 +7,21 @@ unseen in training):
     k  consonant skeleton token   "phud" -> "fd", "projekts" -> "prgkts"  (typos / transliteration)
     b  name token bigram          "guru industries"  (common words gain specificity in pairs)
     z  whole name without spaces  "maurewilliamscolombier"  (also the domain stem)
+    e  exact core name            "tirupati enterprises"
+    p  6-char prefix of the no-space name   "herita"  (heritagefinancial / heritage financial labs)
     a  address word (len >= 3)    "fremont", "peoria"
     m  number x address word      "3315|fremont"  (house number + street/city)
+    g  address word bigram        "claxton dr", "peachtree hills"  (house number missing/garbled)
+    x  name token x address word  "tirupati|howrah"  (a common name becomes specific in its city)
 
 Keys shared by more than MAX_DF target (S2/S3) records are ignored. Each S1-target
 pair is scored by the summed IDF of shared keys, split into a name score and an
-address score. Per S1 we keep the union of the top K_TOTAL by name+address score,
-the top K_NAME by name score and the top K_ADDR by address score.
+address score, plus a combo score from x keys. Per S1 we keep the union of the top
+K_TOTAL by total score and the top K_NAME / K_ADDR / K_COMBO by each partial score.
+
+Composite keys (e, p, g, x) exist because most true pairs lost by v2 blocking shared
+only *common* words: single-word keys over the MAX_DF cap were dropped. Combining two
+common words gives a rare key that survives the cap.
 """
 
 import math
@@ -26,14 +34,19 @@ MAX_DF = 400
 K_TOTAL = 70
 K_NAME = 25
 K_ADDR = 25
-S1_CHUNK = 50_000
+K_COMBO = 20
+S1_CHUNK = 25_000
 
 KEY_CHUNK = 500_000
 
-# key type -> code; codes < 3 are name keys. The code doubles as the hash seed so
-# the same string under two key types gives two different keys.
-TYPES = {"n": 0, "k": 1, "z": 2, "b": 3, "a": 4, "m": 5}
-N_NAME_TYPES = 4
+# key type -> code; codes < N_NAME_TYPES are name keys, codes < N_ADDR_END address
+# keys, the rest combo keys. The code doubles as the hash seed so the same string
+# under two key types gives two different keys.
+TYPES = {"n": 0, "k": 1, "z": 2, "b": 3, "e": 4, "p": 5, "a": 6, "m": 7, "g": 8, "x": 9}
+N_NAME_TYPES = 6
+N_ADDR_END = 9
+X_NAME_TOKENS = 4   # x keys: first 4 name tokens (len >= 3) ...
+X_ADDR_WORDS = 8    # ... times up to 8 address words
 
 
 def _hash_keys(df, typ):
@@ -95,6 +108,24 @@ def _record_keys(df):
         .join(nums, on="rid")
         .with_columns((pl.col("num") + "|" + pl.col("t")).alias("t"))
     )
+    exact = df.select("rid", pl.col("name_core").alias("t")).filter(pl.col("t").str.len_chars() >= 3)
+    prefix = (df.select("rid", pl.col("name_nospace").str.slice(0, 6).alias("t"))
+              .filter(pl.col("t").str.len_chars() >= 6))
+    aword = (
+        df.select("rid", pl.col("addr_norm").str.split(" ").alias("t"))
+        .explode("t")
+        .filter((pl.col("t").str.len_chars() >= 2) & ~pl.col("t").str.contains(r"^\d+$"))
+    )
+    abigram = (
+        aword.with_columns(pl.col("t").shift(-1).over("rid").alias("t2"))
+        .filter(pl.col("t2").is_not_null())
+        .select("rid", (pl.col("t") + " " + pl.col("t2")).alias("t"))
+    )
+    xname = tok.filter(pl.col("t").str.len_chars() >= 3).unique(["rid", "t"], maintain_order=True).group_by("rid").head(X_NAME_TOKENS)
+    xcombo = (
+        xname.join(atok.group_by("rid").head(X_ADDR_WORDS).rename({"t": "w"}), on="rid")
+        .select("rid", (pl.col("t") + "|" + pl.col("w")).alias("t"))
+    )
     parts = [
         _hash_keys(tok, "n"),
         _hash_keys(skel, "k"),
@@ -102,6 +133,10 @@ def _record_keys(df):
         _hash_keys(bigram, "b"),
         _hash_keys(atok, "a"),
         _hash_keys(combo, "m"),
+        _hash_keys(exact, "e"),
+        _hash_keys(prefix, "p"),
+        _hash_keys(abigram, "g"),
+        _hash_keys(xcombo, "x"),
     ]
     return pl.concat(parts).unique(["rid", "key"])
 
@@ -109,7 +144,8 @@ def _record_keys(df):
 def generate_candidates(s1, targets, verbose=True):
     """s1, targets: normalized frames. Targets are S2 and S3 records concatenated.
 
-    Returns pairs (s1_id, match_id, name_score, addr_score, n_shared, blk_rank).
+    Returns pairs (s1_id, match_id, name_score, addr_score, combo_score, blk_score,
+    n_shared, blk_rank).
     """
     t0 = time.time()
     s1 = s1.with_row_index("rid")
@@ -132,19 +168,20 @@ def generate_candidates(s1, targets, verbose=True):
         chunk = s1keys.filter(pl.col("rid").is_between(start, start + S1_CHUNK - 1))
         pairs = (
             chunk.join(tkeys, on="key")
-            .with_columns((pl.col("typ") < N_NAME_TYPES).alias("is_name"))
             .group_by("rid", "tid")
             .agg(
-                pl.col("idf").filter(pl.col("is_name")).sum().alias("name_score"),
-                pl.col("idf").filter(~pl.col("is_name")).sum().alias("addr_score"),
+                pl.col("idf").filter(pl.col("typ") < N_NAME_TYPES).sum().alias("name_score"),
+                pl.col("idf").filter((pl.col("typ") >= N_NAME_TYPES) & (pl.col("typ") < N_ADDR_END)).sum().alias("addr_score"),
+                pl.col("idf").filter(pl.col("typ") >= N_ADDR_END).sum().alias("combo_score"),
                 pl.len().alias("n_shared"),
             )
-            .with_columns((pl.col("name_score") + pl.col("addr_score")).alias("blk_score"))
+            .with_columns((pl.col("name_score") + pl.col("addr_score") + pl.col("combo_score")).alias("blk_score"))
         )
         top = pl.concat([
             pairs.sort("blk_score", descending=True).group_by("rid").head(K_TOTAL),
             pairs.filter(pl.col("name_score") > 0).sort("name_score", descending=True).group_by("rid").head(K_NAME),
             pairs.filter(pl.col("addr_score") > 0).sort("addr_score", descending=True).group_by("rid").head(K_ADDR),
+            pairs.filter(pl.col("combo_score") > 0).sort("combo_score", descending=True).group_by("rid").head(K_COMBO),
         ]).unique(["rid", "tid"])
         out.append(top)
         if verbose and start // S1_CHUNK % 5 == 0:
@@ -156,7 +193,7 @@ def generate_candidates(s1, targets, verbose=True):
     cands = (
         cands.join(s1.select("rid", pl.col("entity_id").alias("s1_id")), on="rid")
         .join(targets.select(pl.col("rid").alias("tid"), pl.col("entity_id").alias("match_id")), on="tid")
-        .select("s1_id", "match_id", "name_score", "addr_score", "blk_score", "n_shared", "blk_rank")
+        .select("s1_id", "match_id", "name_score", "addr_score", "combo_score", "blk_score", "n_shared", "blk_rank")
     )
     if verbose:
         print(f"  candidates: {cands.height:,} ({time.time() - t0:.0f}s)")
