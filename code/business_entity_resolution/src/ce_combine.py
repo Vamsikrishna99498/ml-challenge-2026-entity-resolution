@@ -29,11 +29,13 @@ THRESHOLDS = np.arange(0.40, 0.91, 0.05)
 
 
 def _logit(x):
+    """Numerically safe logit of a probability array."""
     x = np.clip(np.asarray(x, dtype=np.float64), 1e-6, 1 - 1e-6)
     return np.log(x / (1 - x))
 
 
 def _design(df):
+    """Stacker inputs: logit(LightGBM prob), logit(neural prob) and their product."""
     a, b = _logit(df["prob"].to_numpy()), _logit(df["ce_prob"].to_numpy())
     return np.column_stack([a, b, a * b])
 
@@ -45,6 +47,8 @@ def _with_ce(scored, ce):
 
 
 def _apply(df, model):
+    """Replace the probability of uncertain-band pairs with the stacker output;
+    all other pairs keep their LightGBM probability."""
     band = df.filter(pl.col("in_band"))
     p = model.predict_proba(_design(band))[:, 1] if band.height else np.array([])
     band = band.with_columns(prob=pl.Series(p))
@@ -66,12 +70,15 @@ def _entity_f(kept, truth, ids):
 
 
 def _best_t(scored, truth, ids):
+    """Threshold on THRESHOLDS that maximizes macro F0.5 (after exclusive assignment)."""
     res = {t: _entity_f(decide(scored, t), truth, ids).mean() for t in THRESHOLDS}
     t = max(res, key=res.get)
     return round(float(t), 2), res[t]
 
 
 def evaluate():
+    """Fit the stacker on validation half A, score half B against LightGBM alone with a
+    paired bootstrap, then refit on all validation; saves work/ce_decision.json."""
     val_ids = prep.load_val_ids()
     truth = io.load_ground_truth().filter(pl.col("s1_id").is_in(val_ids.implode()))
     scored = _with_ce(pl.read_parquet(WORK_DIR / "val_scored.parquet"), pl.read_parquet(CE_DIR / "ce_scores_val.parquet"))

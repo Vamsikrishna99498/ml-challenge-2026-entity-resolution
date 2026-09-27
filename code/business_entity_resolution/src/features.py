@@ -31,6 +31,7 @@ FEATURES = [
 
 
 def _cp(scorer, a, b, **kw):
+    """Pairwise rapidfuzz scorer over two aligned string lists (multithreaded, float32)."""
     return process.cpdist(a, b, scorer=scorer, workers=-1, dtype=np.float32, **kw)
 
 
@@ -87,6 +88,8 @@ def _idf_feats(df, idf):
 
 
 def _num_feats(nums1, nums2):
+    """Address-number agreement features: Jaccard, shared count, conflict,
+    longest-number match, long-number (>= 5 digits) match and conflict."""
     jac, share, conflict, first, leq, lconf = [], [], [], [], [], []
     for x, y in zip(nums1, nums2):
         a = set(x.split()) if x else set()

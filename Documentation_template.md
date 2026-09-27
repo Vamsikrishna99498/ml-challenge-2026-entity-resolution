@@ -1,7 +1,7 @@
 # ML Challenge 2026: Business Entity Resolution Solution
 
-**Team Name:** [Your Team Name]  
-**Team Members:** [List all team members]  
+**Team Name:** The Undergrads  
+**Team Members:** Srinivas, Farhan Alam, Vangapandu Vamsi Krishna  
 **Submission Date:** 27 September 2026
 
 ---
@@ -91,7 +91,18 @@ Records are normalized first (`normalize.py`):
 | v2 + larger top-K (70/25/25) | 94.7% | 73 | 0.981 |
 | **v3: + e, p, g, x composite keys** | **97.2%** (US 98.0%, India 96.0%) | **88** | **0.990** |
 
-**Candidate pairs generated on test:** about 150M, roughly 87 per S1. They are listed in `output/candidate_pairs.tsv`, which is exactly the set the model scores.
+**Candidate pairs on test (a three-stage cascade):**
+
+| stage | what it does | test pairs |
+|---|---|---|
+| 1. blocking v3 | the keys above, top-K per score channel | ~150M (~87 per S1) |
+| 2. LightGBM filter | scores every stage-1 pair and keeps those with probability ≥ 0.02 | **7,665,145** |
+| 3. final model | neural re-scorer + stacker + exclusive assignment + threshold, run **only** on the stage-2 pairs | 5,691,986 matches |
+
+Following the instruction that `candidate_pairs.tsv` is the *last* filtering stage (the set the final model actually runs inference on), `output/candidate_pairs.tsv` contains the **7,665,145 stage-2 pairs**:
+- Every final match is among them, as the validator confirms.
+- A stage-1 pair dropped at stage 2 can never be matched, because every decision threshold is ≥ 0.70.
+- The full stage-1 blocking output is kept and can be regenerated with `predict.score_test()`, which writes it to `work/test_cands/`. Stage-1 blocking recall is reported above (97.2% on validation).
 
 **How true matches were protected:**
 - Several independent key families cover names, phonetic forms, addresses and name × address combinations.

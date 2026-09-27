@@ -32,6 +32,7 @@ EXTRA = {"infer": None}  # not part of "all"
 
 
 def main():
+    """Parse --stage and run the requested pipeline stages in order."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--stage", choices=[*STAGES, *EXTRA, "all"], default="all")
     ap.add_argument("--no-neural", action="store_true", help="infer: skip the cross-encoder step")

@@ -14,10 +14,12 @@ _TRANSLIT = None
 
 
 def norm_path(split, source):
+    """Parquet cache path for one normalized source table."""
     return WORK_DIR / "norm" / f"{split}_source{source}.parquet"
 
 
 def load_norm_raw(split, source):
+    """Normalized table as cached, before the transliteration dictionary is applied."""
     return pl.read_parquet(norm_path(split, source))
 
 
@@ -33,14 +35,18 @@ def load_norm(split, source):
 
 
 def val_ids_path():
+    """Path of the saved validation split (train S1 ids)."""
     return WORK_DIR / "val_s1_ids.parquet"
 
 
 def load_val_ids():
+    """Validation S1 ids (10% of train S1, fixed seed)."""
     return pl.read_parquet(val_ids_path())["entity_id"]
 
 
 def run(splits=("train", "test")):
+    """Normalize every available source table (rebuilding stale caches), create the
+    validation split and learn the transliteration dictionary."""
     (WORK_DIR / "norm").mkdir(parents=True, exist_ok=True)
     for split in splits:
         for source in (1, 2, 3):

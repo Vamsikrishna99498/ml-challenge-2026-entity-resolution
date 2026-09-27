@@ -40,11 +40,14 @@ class SavedStacker:
         self.intercept = float(np.asarray(cfg["intercept"]).reshape(-1)[0])
 
     def predict_proba(self, x):
+        """Stacker probabilities, shaped like sklearn predict_proba (columns: no match, match)."""
         p = 1.0 / (1.0 + np.exp(-(x @ self.coef + self.intercept)))
         return np.column_stack([1 - p, p])
 
 
 def run(use_neural=True):
+    """Run inference on the test files with the shipped artefacts and write both TSVs;
+    falls back to LightGBM-only output if the neural step is unavailable."""
     missing = [f for f in REQUIRED if not (ARTIFACT_DIR / f).exists()]
     if missing:
         raise SystemExit(f"missing artefacts in {ARTIFACT_DIR}: {missing}")

@@ -50,6 +50,7 @@ X_ADDR_WORDS = 8    # ... times up to 8 address words
 
 
 def _hash_keys(df, typ):
+    """Hash the key strings in column "t" of one key type into (rid, key, typ) rows."""
     code = TYPES[typ]
     return df.select(
         pl.col("rid").cast(pl.UInt32),
@@ -75,6 +76,7 @@ def record_keys(df):
 
 
 def _record_keys(df):
+    """Emit all blocking keys (types n, k, z, b, e, p, a, m, g, x) for one slice of records."""
     tok = (
         df.select("rid", pl.col("name_core").str.split(" ").alias("t"))
         .explode("t")
@@ -172,6 +174,8 @@ def index_targets(targets, verbose=True):
 
 
 def candidates_for(s1, index, verbose=True):
+    """Block one batch of S1 records against a prebuilt target index; returns the kept
+    candidate pairs with their name / address / combo / total scores and blocking rank."""
     t0 = time.time()
     s1 = s1.with_row_index("rid")
     tkeys, df = index["tkeys"], index["df"]

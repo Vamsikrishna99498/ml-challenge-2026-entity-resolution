@@ -20,6 +20,8 @@ BATCH_CPU = 64
 
 
 def score(pairs_path, model_dir, out_path):
+    """Score a band file with the fine-tuned cross-encoder (GPU if available) and write
+    (s1_id, match_id, ce_prob)."""
     import torch
     from transformers import AutoModelForSequenceClassification, AutoTokenizer
 

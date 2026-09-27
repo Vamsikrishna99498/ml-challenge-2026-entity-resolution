@@ -63,6 +63,7 @@ def _is_native(s):
 
 
 def _ascii_lower(s):
+    """Transliterate to ASCII (anyascii), lower-case, and spell out "&" as "and"."""
     s = anyascii(s or "").lower()
     s = s.replace("&", " and ")
     return s
@@ -123,6 +124,7 @@ def normalize_address(raw):
 
 
 def _normalize_rows(rows):
+    """Normalize a list of (name, address) rows; runs inside a worker process."""
     res = []
     for name, addr in rows:
         core, legal, nospace, domain = normalize_name(name)

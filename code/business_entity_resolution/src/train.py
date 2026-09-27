@@ -41,6 +41,7 @@ PARAMS = {
 
 
 def pairs_path(name):
+    """Parquet cache path of the labelled candidate pairs for one S1 set."""
     return WORK_DIR / f"pairs_{name}.parquet"
 
 
@@ -68,6 +69,7 @@ def build_pairs(name, s1, targets, labels=None, idf=None):
 
 
 def train_s1_ids():
+    """Random sample of N_TRAIN_S1 train S1 ids outside the validation split."""
     val = prep.load_val_ids()
     s1 = prep.load_norm("train", 1).filter(~pl.col("entity_id").is_in(val.implode()))
     return s1.sample(n=N_TRAIN_S1, seed=SEED)["entity_id"]
@@ -88,6 +90,8 @@ def build_caches():
 
 
 def run():
+    """Build or load the pair caches, train LightGBM with early stopping on validation,
+    save the model and the scored validation pairs."""
     tr_path, va_path = build_caches()
 
     x_tr = pl.read_parquet(tr_path, columns=FEATURES).to_numpy()

@@ -97,7 +97,12 @@ python ce_combine.py                      # stacker (fit on validation), gate ch
 python3 ../../../utils/validate_submission.py --matching $BER_OUTPUT_DIR/matching_results.tsv \
     --candidate $BER_OUTPUT_DIR/candidate_pairs.tsv --test-dir $BER_DATA_DIR/test
 ```
-`candidate_pairs.tsv` is exactly the set the models score, so every match is a subset of it.
+`candidate_pairs.tsv` is the **last filtering stage**: the pairs the final model (neural re-scorer + stacker + decision) runs on. The pipeline is a cascade:
+1. **Blocking v3** proposes ~150M test pairs, written to `work/test_cands/`.
+2. **LightGBM** keeps the pairs with probability ≥ 0.02: 7,665,145 pairs, stored in `work/test_scored.parquet`.
+3. **The final model** decides among those stage-2 pairs only.
+
+Every match is therefore a subset of `candidate_pairs.tsv`.
 
 ## 6. Source files
 | file | role |

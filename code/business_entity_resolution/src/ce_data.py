@@ -57,6 +57,7 @@ def _texts(split, ids):
 
 
 def _attach_text(pairs, split):
+    """Add the raw "name | address" texts of both records to each pair."""
     ids = pl.concat([pairs["s1_id"], pairs["match_id"]]).unique()
     t = _texts(split, ids)
     return (pairs.join(t.rename({"entity_id": "s1_id", "text": "text1"}), on="s1_id")
@@ -87,6 +88,7 @@ def _strata(pairs_path):
 
 
 def build_train():
+    """Build the neural training sample (entity-level stratified) and the monitor set."""
     path = train.pairs_path("train")
     ents = _strata(path)
     rng = np.random.default_rng(SEED)

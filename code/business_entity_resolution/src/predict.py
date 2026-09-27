@@ -130,9 +130,15 @@ def write_outputs(scored_path=None, threshold=None):
     n_empty = len(s1_ids) - kept["s1_id"].n_unique()
     print(f"wrote matching_results.tsv: {kept.height:,} matches, {n_empty:,} S1 with no match")
     del kept
-    io.write_id_lists_bucketed(str(WORK_DIR / "test_cands" / "*.parquet"), s1_ids,
+    # candidate_pairs.tsv = the LAST filtering stage, i.e. exactly the pairs the final
+    # decision model (neural re-scorer + stacker + exclusive assignment + threshold) runs on:
+    #   stage 1 blocking v3        ~150M pairs  (kept in work/test_cands/ for analysis)
+    #   stage 2 LightGBM filter    keeps pairs with prob >= MIN_STORE_PROB (0.02), ~7.7M
+    #   stage 3 final model        runs only on the stage-2 pairs -> matches are a subset
+    # Pairs dropped by stage 2 can never be matched (all thresholds are >= 0.70).
+    io.write_id_lists_bucketed(str(WORK_DIR / "test_scored.parquet"), s1_ids,
                                OUTPUT_DIR / "candidate_pairs.tsv", "candidate_entity_ids")
-    print("wrote candidate_pairs.tsv")
+    print("wrote candidate_pairs.tsv (stage-2 candidates fed to the final model)")
 
 
 if __name__ == "__main__":

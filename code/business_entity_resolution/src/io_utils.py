@@ -33,6 +33,7 @@ def source_tsv_path(split, source):
 
 
 def raw_parquet_path(split, source):
+    """Parquet cache path for one raw source table."""
     return WORK_DIR / "raw" / f"{split}_source{source}.parquet"
 
 
@@ -52,6 +53,7 @@ def cache_is_fresh(cache, source_file):
 
 
 def mark_cache(cache, source_file):
+    """Record the fingerprint of the TSV a cache was built from."""
     Path(str(cache) + ".src").write_text(fingerprint(source_file))
 
 
