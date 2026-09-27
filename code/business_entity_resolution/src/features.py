@@ -18,7 +18,9 @@ FEATURES = [
     "native1", "native2",
     # address similarity
     "a_ratio", "a_tset", "a_partial", "a_empty1", "a_empty2",
-    "num_jacc", "num_share", "num_conflict", "first_num_eq",
+    "num_jacc", "num_share", "num_conflict", "first_num_eq", "long_num_eq", "long_num_conflict",
+    # rarity-weighted token overlap (IDF from all S2/S3 records of the split)
+    "n_idf_jacc", "n_idf_cov1", "n_idf_cov2", "a_idf_jacc", "a_idf_contain",
     # source
     "is_s3",
 ]
@@ -28,8 +30,58 @@ def _cp(scorer, a, b, **kw):
     return process.cpdist(a, b, scorer=scorer, workers=-1, dtype=np.float32, **kw)
 
 
+def token_idf(targets):
+    """IDF of name and address tokens over the target (S2/S3) records."""
+    n = targets.height
+    out = {}
+    for col in ("name_core", "addr_norm"):
+        out[col] = (
+            targets.select(pl.col(col).str.split(" ").list.unique().alias("t"))
+            .explode("t").filter(pl.col("t") != "")
+            .group_by("t").len("df")
+            .select("t", (np.log(n) - pl.col("df").log()).cast(pl.Float32).alias("idf"))
+        )
+    return out
+
+
+def _idf_feats(df, idf):
+    """Rarity-weighted overlap between the two sides' token sets.
+
+    jacc = w(shared) / w(union); cov_i = w(shared) / w(side i); contain = w(shared) /
+    min(w(side 1), w(side 2)). Unseen tokens get the maximum IDF.
+    """
+    res = {}
+    base = df.select(pl.int_range(pl.len(), dtype=pl.UInt32).alias("pid"), "name_core_1", "name_core_2",
+                     "addr_norm_1", "addr_norm_2")
+    for col, key in (("name_core", "n"), ("addr_norm", "a")):
+        table = idf[col]
+        max_idf = table["idf"].max()
+        sides = []
+        for side in ("1", "2"):
+            sides.append(
+                base.select("pid", pl.col(f"{col}_{side}").str.split(" ").list.unique().alias("t"))
+                .explode("t").filter(pl.col("t").is_not_null() & (pl.col("t") != ""))
+                .join(table, on="t", how="left").with_columns(pl.col("idf").fill_null(max_idf))
+            )
+        w1 = sides[0].group_by("pid").agg(pl.col("idf").sum().alias("w1"))
+        w2 = sides[1].group_by("pid").agg(pl.col("idf").sum().alias("w2"))
+        ws = sides[0].join(sides[1].select("pid", "t"), on=["pid", "t"]).group_by("pid").agg(pl.col("idf").sum().alias("ws"))
+        m = (base.select("pid").join(w1, on="pid", how="left").join(w2, on="pid", how="left")
+             .join(ws, on="pid", how="left").fill_null(0).sort("pid"))
+        w1, w2, ws = m["w1"].to_numpy(), m["w2"].to_numpy(), m["ws"].to_numpy()
+        with np.errstate(divide="ignore", invalid="ignore"):
+            union = w1 + w2 - ws
+            res[f"{key}_idf_jacc"] = np.where(union > 0, ws / union, 0)
+            if key == "n":
+                res["n_idf_cov1"] = np.where(w1 > 0, ws / w1, 0)
+                res["n_idf_cov2"] = np.where(w2 > 0, ws / w2, 0)
+            else:
+                res["a_idf_contain"] = np.where(np.minimum(w1, w2) > 0, ws / np.minimum(w1, w2), 0)
+    return {k: v.astype(np.float32) for k, v in res.items()}
+
+
 def _num_feats(nums1, nums2):
-    jac, share, conflict, first = [], [], [], []
+    jac, share, conflict, first, leq, lconf = [], [], [], [], [], []
     for x, y in zip(nums1, nums2):
         a = set(x.split()) if x else set()
         b = set(y.split()) if y else set()
@@ -40,11 +92,24 @@ def _num_feats(nums1, nums2):
         conflict.append(1 if a and b and not inter else 0)
         # longest number is usually the house / plot number
         first.append(1 if a and b and x.split()[-1] == y.split()[-1] else 0)
-    return jac, share, conflict, first
+        # long numbers (>= 5 digits): PIN / postal codes, long plot numbers
+        la = {v for v in a if len(v) >= 5}
+        lb = {v for v in b if len(v) >= 5}
+        leq.append(1 if la & lb else 0)
+        lconf.append(1 if la and lb and not la & lb else 0)
+    return jac, share, conflict, first, leq, lconf
 
 
-def build_features(cands, s1, targets):
-    """cands: blocking output; s1/targets: normalized frames. Returns cands + FEATURES."""
+def build_features(cands, s1, targets, idf=None):
+    """cands: blocking output; s1/targets: normalized frames. Returns cands + FEATURES.
+
+    idf: output of token_idf(); computed from ``targets`` when not given. Pass the
+    table computed on *all* S2/S3 records of the split so weights are consistent
+    when build_features is called on country or chunk subsets.
+    """
+    if idf is None:
+        idf = token_idf(targets)
+    passthrough = [c for c in ("label",) if c in cands.columns]
     cols = ["entity_id", "name_core", "name_legal", "name_nospace", "domain", "addr_norm", "addr_nums", "is_native"]
     left = s1.select(cols).rename({c: c + "_1" for c in cols}).rename({"entity_id_1": "s1_id"})
     right = targets.select(cols).rename({c: c + "_2" for c in cols}).rename({"entity_id_2": "match_id"})
@@ -68,7 +133,7 @@ def build_features(cands, s1, targets):
         )
         n1, n2 = df["name_core_1"].to_list(), df["name_core_2"].to_list()
         a1, a2 = df["addr_norm_1"].to_list(), df["addr_norm_2"].to_list()
-        jac, share, conflict, first = _num_feats(df["addr_nums_1"].to_list(), df["addr_nums_2"].to_list())
+        jac, share, conflict, first, leq, lconf = _num_feats(df["addr_nums_1"].to_list(), df["addr_nums_2"].to_list())
         feats = {
             "n_ratio": _cp(fuzz.ratio, n1, n2),
             "n_tsort": _cp(fuzz.token_sort_ratio, n1, n2),
@@ -87,6 +152,9 @@ def build_features(cands, s1, targets):
             "num_share": np.array(share, dtype=np.float32),
             "num_conflict": np.array(conflict, dtype=np.float32),
             "first_num_eq": np.array(first, dtype=np.float32),
+            "long_num_eq": np.array(leq, dtype=np.float32),
+            "long_num_conflict": np.array(lconf, dtype=np.float32),
+            **_idf_feats(df, idf),
         }
         df = df.with_columns(**{k: pl.Series(v) for k, v in feats.items()}).with_columns(
             (pl.col("name_legal_1") == pl.col("name_legal_2")).cast(pl.Float32).alias("legal_eq"),
@@ -101,6 +169,6 @@ def build_features(cands, s1, targets):
             (pl.col("addr_norm_2") == "").cast(pl.Float32).alias("a_empty2"),
             pl.col("match_id").str.starts_with("S3").cast(pl.Float32).alias("is_s3"),
         )
-        out.append(df.select("s1_id", "match_id", *[pl.col(f).cast(pl.Float32) for f in FEATURES]))
+        out.append(df.select("s1_id", "match_id", *passthrough, *[pl.col(f).cast(pl.Float32) for f in FEATURES]))
         print(f"  features {min(start + CHUNK, base.height):,}/{base.height:,}")
-    return pl.concat(out)
+    return pl.concat(out, rechunk=False)  # no rechunk: avoids a full copy of ~20M rows

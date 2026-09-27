@@ -15,7 +15,10 @@ import blocking
 import io_utils as io
 import prep
 from config import N_THREADS, SEED, WORK_DIR
-from features import FEATURES, build_features
+from features import FEATURES, build_features, token_idf
+
+# blocking outputs kept in the pairs cache, so features can be rebuilt without re-blocking
+CAND_COLS = ["s1_id", "match_id", "name_score", "addr_score", "blk_score", "n_shared", "blk_rank"]
 
 N_TRAIN_S1 = 400_000
 # Capped for inference speed: scoring ~90M test pairs with 1,882 trees took ~50 min;
@@ -41,18 +44,27 @@ def pairs_path(name):
     return WORK_DIR / f"pairs_{name}.parquet"
 
 
-def build_pairs(name, s1, targets, labels=None):
-    """Blocking + features for one S1 set, cached as work/pairs_<name>.parquet."""
+def build_pairs(name, s1, targets, labels=None, idf=None):
+    """Blocking + features for one S1 set, cached as work/pairs_<name>.parquet.
+    Returns the cache path (the wide frame is not kept in memory).
+
+    If the cache exists but lacks some current FEATURES (the feature set changed),
+    only the features are rebuilt from the cached blocking candidates.
+    """
     path = pairs_path(name)
     if path.exists():
-        return pl.read_parquet(path)
-    cands = blocking.generate_by_country(s1, targets)
-    feats = build_features(cands, s1, targets)
-    if labels is not None:
-        feats = feats.join(labels.with_columns(pl.lit(1, pl.Int8).alias("label")),
+        if set(FEATURES) <= set(pl.read_parquet_schema(path)):
+            return path
+        print(f"  rebuilding features for {name} from cached candidates")
+        cands = pl.read_parquet(path, columns=CAND_COLS)
+    else:
+        cands = blocking.generate_by_country(s1, targets)
+    if labels is not None:  # label the small candidate table, not the wide feature table
+        cands = cands.join(labels.with_columns(pl.lit(1, pl.Int8).alias("label")),
                            on=["s1_id", "match_id"], how="left").with_columns(pl.col("label").fill_null(0))
+    feats = build_features(cands, s1, targets, idf)
     feats.write_parquet(path)
-    return feats
+    return path  # callers load only the columns they need, after freeing inputs
 
 
 def train_s1_ids():
@@ -68,13 +80,19 @@ def run():
 
     val_ids = prep.load_val_ids()
     tr_ids = train_s1_ids()
-    tr = build_pairs("train", s1_all.filter(pl.col("entity_id").is_in(tr_ids.implode())), targets, gt)
-    va = build_pairs("val", s1_all.filter(pl.col("entity_id").is_in(val_ids.implode())), targets, gt)
-    del targets
-    print(f"train pairs {tr.height:,} (pos {tr['label'].mean():.3f}); val pairs {va.height:,}")
+    idf = token_idf(targets)
+    tr_path = build_pairs("train", s1_all.filter(pl.col("entity_id").is_in(tr_ids.implode())), targets, gt, idf)
+    va_path = build_pairs("val", s1_all.filter(pl.col("entity_id").is_in(val_ids.implode())), targets, gt, idf)
+    del targets, s1_all
 
-    dtr = lgb.Dataset(tr.select(FEATURES).to_numpy(), tr["label"].to_numpy(), feature_name=FEATURES)
-    dva = lgb.Dataset(va.select(FEATURES).to_numpy(), va["label"].to_numpy(), reference=dtr)
+    x_tr = pl.read_parquet(tr_path, columns=FEATURES).to_numpy()
+    y_tr = pl.read_parquet(tr_path, columns=["label"])["label"].to_numpy()
+    x_va = pl.read_parquet(va_path, columns=FEATURES).to_numpy()
+    va = pl.read_parquet(va_path, columns=["s1_id", "match_id", "label"])
+    y_va = va["label"].to_numpy()
+    print(f"train pairs {len(y_tr):,} (pos {y_tr.mean():.3f}); val pairs {len(y_va):,}")
+    dtr = lgb.Dataset(x_tr, y_tr, feature_name=FEATURES)
+    dva = lgb.Dataset(x_va, y_va, reference=dtr)
     model = lgb.train(
         PARAMS, dtr, num_boost_round=MAX_TREES, valid_sets=[dva],
         callbacks=[lgb.early_stopping(50), lgb.log_evaluation(100)],
@@ -83,8 +101,9 @@ def run():
     imp = dict(zip(FEATURES, model.feature_importance("gain").round().tolist()))
     print(json.dumps(dict(sorted(imp.items(), key=lambda x: -x[1])), indent=0))
 
-    va.select("s1_id", "match_id", "label").with_columns(
-        pl.Series("prob", model.predict(va.select(FEATURES).to_numpy(), num_threads=N_THREADS))
+    del dtr, x_tr, y_tr
+    va.with_columns(
+        pl.Series("prob", model.predict(x_va, num_threads=N_THREADS))
     ).write_parquet(WORK_DIR / "val_scored.parquet")
 
 

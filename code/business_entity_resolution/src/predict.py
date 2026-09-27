@@ -18,7 +18,7 @@ import io_utils as io
 import prep
 from config import N_THREADS, OUTPUT_DIR, WORK_DIR
 from evaluate import macro_f05
-from features import FEATURES, build_features
+from features import FEATURES, build_features, token_idf
 
 S1_SCORE_CHUNK = 150_000
 
@@ -60,6 +60,7 @@ def score_test():
     model = lgb.Booster(model_file=str(WORK_DIR / "model.txt"))
     s1 = prep.load_norm("test", 1)
     targets = pl.concat([prep.load_norm("test", 2), prep.load_norm("test", 3)])
+    idf = token_idf(targets)
     scored, cand_parts = [], []
     for country in s1["country"].unique().sort().to_list():
         print(f"country {country}")
@@ -71,7 +72,7 @@ def score_test():
         for i in range(0, len(ids), S1_SCORE_CHUNK):
             chunk_ids = ids.slice(i, S1_SCORE_CHUNK)
             ch = cands.filter(pl.col("s1_id").is_in(chunk_ids.implode()))
-            f = build_features(ch, s1_c, tg_c)
+            f = build_features(ch, s1_c, tg_c, idf)
             prob = model.predict(f.select(FEATURES).to_numpy(), num_threads=N_THREADS)
             scored.append(f.select("s1_id", "match_id").with_columns(pl.Series("prob", prob)))
         del cands
