@@ -23,6 +23,10 @@ FEATURES = [
     "n_idf_jacc", "n_idf_cov1", "n_idf_cov2", "a_idf_jacc", "a_idf_contain",
     # source
     "is_s3",
+    # blocking v3: composite keys, exact / prefix name agreement, name frequency
+    "combo_score", "combo_rel", "exact_name", "prefix_eq", "name_df",
+    # rivals: how this candidate compares with the other candidates of the same S1
+    *(RIVAL := ["n_tset_rank", "a_tset_rank", "n_tset_gap", "n_ge90", "n_exact_s1"]),
 ]
 
 
@@ -41,6 +45,8 @@ def token_idf(targets):
             .group_by("t").len("df")
             .select("t", (np.log(n) - pl.col("df").log()).cast(pl.Float32).alias("idf"))
         )
+    # how many S2/S3 records carry exactly this core name (common names need address support)
+    out["name_df"] = targets.group_by("name_core").len("name_df").with_columns(pl.col("name_df").cast(pl.Float32))
     return out
 
 
@@ -118,6 +124,7 @@ def build_features(cands, s1, targets, idf=None):
         (pl.col("blk_score") / pl.col("blk_score").max().over(grp)).alias("blk_rel"),
         (pl.col("name_score") / pl.col("name_score").max().over(grp).clip(1e-6)).alias("name_rel"),
         (pl.col("addr_score") / pl.col("addr_score").max().over(grp).clip(1e-6)).alias("addr_rel"),
+        (pl.col("combo_score") / pl.col("combo_score").max().over(grp).clip(1e-6)).alias("combo_rel"),
         pl.len().over(grp).alias("n_cands"),
     )
     out = []
@@ -126,6 +133,7 @@ def build_features(cands, s1, targets, idf=None):
             base.slice(start, CHUNK)
             .join(left, on="s1_id", how="left")
             .join(right, on="match_id", how="left")
+            .join(idf["name_df"].rename({"name_core": "name_core_2"}), on="name_core_2", how="left")
             .with_columns(
                 skeleton(pl.col("name_core_1").str.replace_all(" ", "")).alias("sk1"),
                 skeleton(pl.col("name_core_2").str.replace_all(" ", "")).alias("sk2"),
@@ -168,7 +176,22 @@ def build_features(cands, s1, targets, idf=None):
             (pl.col("addr_norm_1") == "").cast(pl.Float32).alias("a_empty1"),
             (pl.col("addr_norm_2") == "").cast(pl.Float32).alias("a_empty2"),
             pl.col("match_id").str.starts_with("S3").cast(pl.Float32).alias("is_s3"),
+            (pl.col("name_core_1") == pl.col("name_core_2")).cast(pl.Float32).alias("exact_name"),
+            ((pl.col("name_nospace_1").str.slice(0, 6) == pl.col("name_nospace_2").str.slice(0, 6))
+             & (pl.col("name_nospace_1").str.len_chars() >= 6)).cast(pl.Float32).alias("prefix_eq"),
+            pl.col("name_df").fill_null(1.0),
         )
-        out.append(df.select("s1_id", "match_id", *passthrough, *[pl.col(f).cast(pl.Float32) for f in FEATURES]))
+        out.append(df.select("s1_id", "match_id", *passthrough,
+                             *[pl.col(f).cast(pl.Float32) for f in FEATURES if f not in RIVAL]))
         print(f"  features {min(start + CHUNK, base.height):,}/{base.height:,}")
-    return pl.concat(out, rechunk=False)  # no rechunk: avoids a full copy of ~20M rows
+    # Rival features need every candidate of an S1 at once, so they are computed after
+    # the chunks are joined. Callers pass all candidates of each S1 in one call
+    # (train: the whole set; predict: S1-id chunks).
+    res = pl.concat(out, rechunk=False)
+    return res.with_columns(
+        pl.col("n_tset").rank("min", descending=True).over(grp).cast(pl.Float32).alias("n_tset_rank"),
+        pl.col("a_tset").rank("min", descending=True).over(grp).cast(pl.Float32).alias("a_tset_rank"),
+        (pl.col("n_tset").max().over(grp) - pl.col("n_tset")).alias("n_tset_gap"),
+        (pl.col("n_tset") >= 90).sum().over(grp).cast(pl.Float32).alias("n_ge90"),
+        pl.col("exact_name").sum().over(grp).cast(pl.Float32).alias("n_exact_s1"),
+    ).select("s1_id", "match_id", *passthrough, *FEATURES)

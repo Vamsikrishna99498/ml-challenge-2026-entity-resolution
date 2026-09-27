@@ -18,9 +18,9 @@ from config import N_THREADS, SEED, WORK_DIR
 from features import FEATURES, build_features, token_idf
 
 # blocking outputs kept in the pairs cache, so features can be rebuilt without re-blocking
-CAND_COLS = ["s1_id", "match_id", "name_score", "addr_score", "blk_score", "n_shared", "blk_rank"]
+CAND_COLS = ["s1_id", "match_id", "name_score", "addr_score", "combo_score", "blk_score", "n_shared", "blk_rank"]
 
-N_TRAIN_S1 = 300_000  # 300k x ~72 candidates keeps training pairs ~21M (fits 15 GB)
+N_TRAIN_S1 = 220_000  # 220k x ~88 candidates (blocking v3) keeps training pairs ~19M (fits 15 GB)
 # Capped for inference speed: scoring ~90M test pairs with 1,882 trees took ~50 min;
 # validation log loss improved by only ~1% after tree 600.
 MAX_TREES = 700
@@ -73,7 +73,8 @@ def train_s1_ids():
     return s1.sample(n=N_TRAIN_S1, seed=SEED)["entity_id"]
 
 
-def run():
+def build_caches():
+    """Blocking + features for the train and validation S1 sets (stage 'pairs')."""
     gt = io.load_ground_truth()
     s1_all = prep.load_norm("train", 1)
     targets = pl.concat([prep.load_norm("train", 2), prep.load_norm("train", 3)])
@@ -83,7 +84,11 @@ def run():
     idf = token_idf(targets)
     tr_path = build_pairs("train", s1_all.filter(pl.col("entity_id").is_in(tr_ids.implode())), targets, gt, idf)
     va_path = build_pairs("val", s1_all.filter(pl.col("entity_id").is_in(val_ids.implode())), targets, gt, idf)
-    del targets, s1_all
+    return tr_path, va_path
+
+
+def run():
+    tr_path, va_path = build_caches()
 
     x_tr = pl.read_parquet(tr_path, columns=FEATURES).to_numpy()
     y_tr = pl.read_parquet(tr_path, columns=["label"])["label"].to_numpy()
